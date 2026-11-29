@@ -1,0 +1,11 @@
+# Troubleshooting
+
+- **Healthy but no activity:** A healthy hook does not verify sign-in or delivery. Open Snapchat Web in the dedicated `~/SnapChrome` Chrome profile and sign in manually. Verify notification permissions and use a cooperating contact; Snapchat changes and disconnected periods may still be missed.
+- **Agents not loaded:** User LaunchAgents require the same user's logged-in `gui/<uid>` session. Logging in via SSH alone is insufficient. Start from the app after GUI login, or use the [supported installation](TRANSFER.md). Ownership or changed-plist errors must be resolved rather than bypassed.
+- **Migration or runtime update interrupted:** Use the app's **Recover migration** or **Recover runtime update** button. Keep the retained backups and do not start a second watcher. If recovery fails, copy only the sanitized diagnostic and preserve all files; do not overwrite changed plists.
+- **SQLite backup / WAL error:** A stopped WAL database may not open read-only if its sidecars are missing, including on macOS 15's SQLite. The app's migration and update copy the stopped database and applicable sidecars to a private snapshot, verify stability, and open only the copy read-write. Do not write to the source or copy a live DB/WAL pair as a backup. See [transfer](TRANSFER.md) for a live SQLite backup; if it fails, stop and preserve the original files for diagnosis.
+- **Contact missing during discovery:** Confirm the persistent indicator and expiry. In Advanced Diagnostics use **Read discovery diagnostic** and **Copy discovery diagnostic**. It reports categories, booleans and row counts, not title, UUID, tag or body. A null event only means none was captured in the current window. Candidates are not verified person IDs, and discovery may miss events.
+- **Settings fail:** Review the displayed error and copy the sanitized Settings diagnostic. The app refuses stale configuration or agents it cannot verify. Apply restarts the watcher and may miss activity.
+- **History missing:** The SQLite database can be unavailable or have gaps; events may fall back to private JSONL. The [reference](REFERENCE.md) describes cautious preservation and import of the original JSONL. Sanitized exports cannot be re-imported.
+
+Share only reviewed sanitized diagnostics. Never paste names, UUIDs, notification titles or bodies, config, databases or raw logs.
