@@ -40,7 +40,9 @@ The Shortcut previously timed out while it worked manually; closing the helper's
 
 ## Native app, Stage 1
 
-The app is a separate read-only observer of the same state files, SQLite history, LaunchAgent loading, and loopback debug endpoint. It never supervises or controls either process. A recent heartbeat and responsive endpoint do not verify delivery, and the backend cannot detect every signed-out page. PID liveness is not process identity; loaded agents do not prove their restart policy. The app reports these limits rather than treating them as proof. History queries are read-only and use the existing database; errors are surfaced in the interface.
+Stage 1 was a separate read-only observer of the same state files, SQLite history, LaunchAgent loading, and loopback debug endpoint. The user subsequently reported that its dashboard, history and diagnostics worked with real data on the Pro.
+
+Stage 2 adds explicit LaunchAgent controls, a backend-validated settings editor, and an action to open Snapchat Web in the already-running dedicated Chrome. Those operations have not yet been live-tested on the Pro. The existing LaunchAgents remain the only supervisors. A recent heartbeat and responsive endpoint do not verify delivery, and the backend cannot detect every signed-out page. PID liveness is not process identity; loaded agents do not prove their restart policy. History queries remain read-only and use the existing database.
 
 Fixture-based checks and universal-binary inspection do not establish live behavior on the Intel Pro. Real agent status, actual SQLite WAL access, macOS 15 first launch, app responsiveness over a long run, and app behavior across sleep remain to be tested there. The monitor itself cannot alert when the machine or watcher is stopped, and sleep-gap start times are approximate.
 

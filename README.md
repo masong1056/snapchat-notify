@@ -1,8 +1,8 @@
 # snapchat-notify
 
-## Native app (Stage 1)
+## Native app (Stage 2)
 
-The macOS 15+ app is a **read-only interface** to the existing checkout and its two LaunchAgents. It does not start, stop, or configure them; closing the app leaves monitoring running. It reads state and history directly, without Node, so it can still show available information when the watcher is down. Select the existing checkout on first launch; nothing is copied or migrated. The chat-list extension is optional and is not needed by the app.
+The macOS 15+ app is an interface to the existing checkout and its two LaunchAgents. It reads state and history directly, without Node, so it can still show available information when the watcher is down. Closing the app leaves monitoring running. Select the existing checkout on first launch; nothing is copied or migrated. The chat-list extension is optional and is not needed by the app.
 
 **Air — build** from the repository root with Xcode installed:
 
@@ -18,13 +18,30 @@ This builds an arm64/x86_64 app, ad-hoc signs it, verifies it, and creates `app/
 xattr -dr com.apple.quarantine "/Applications/Snapchat Notify.app"
 ```
 
-Open the app and choose the existing repository folder (the one containing `helper/cli.js`). Use the existing LaunchAgents and configuration; the app never changes them. Its menu-bar item opens the dashboard; quit the app without stopping the watcher.
+**Pro — update the existing checkout** before using settings (the app's validator requires the updated backend):
+
+```sh
+git pull --ff-only
+```
+
+Run this in the existing Pro checkout. Open the app and choose that folder (the one containing `helper/cli.js`). Its menu-bar item opens the dashboard; quit the app without stopping the watcher.
+
+Settings are read without changing the file. **Review changes** shows the fields being changed, then **Apply** validates the candidate using the Node executable from the owned watcher agent and the backend's `config validate` command. The target UUID is never shown: changing it requires a separate confirmation and then Apply. The app preserves unedited configuration keys and values, but the backend rejects unsupported keys; if validation fails, nothing is saved. The app checks for external edits and refuses to overwrite a changed file; reload and review again. It writes the config atomically, keeps one private backup in `helper/data/config.json.bak`, then restarts only the watcher. If the watcher does not produce a new heartbeat with a live new PID within 45 seconds, it restores the prior config and retries; a concurrent edit or a second failure is reported rather than silently overwritten. The backup contains your private configuration. As with other non-cooperating file editors, a tiny race remains between the final change check and atomic rename.
+
+Start loads the existing owned Chrome and watcher LaunchAgents if needed. Stop confirms and **unloads** both for this login, without deleting their plists or using persistent `launchctl disable`: monitoring is off and activity can be missed until Start or the next login. Restart restarts Chrome then the watcher; activity can be missed during the gap. These actions refuse agents not owned by the adopted checkout and report errors rather than installing them. If agents are not installed, run the existing Terminal install-agent flow. They do not spawn separate browser or watcher processes from the app. A new watcher heartbeat and a live PID do not prove process identity or event delivery.
+
+Open Snapchat Web checks that the loopback listener belongs to the expected Chrome executable using `~/SnapChrome`. If the page is already open it does nothing; otherwise it asks that existing browser's local debugging endpoint to create only the Snapchat Web page. It never opens a conversation. If Chrome is stopped or its profile cannot be verified, it refuses and suggests Start. Local debug-port access remains powerful and must never be exposed to a network.
 
 The app reports PID liveness, heartbeat, the loopback debugging endpoint and loaded-agent state independently. PID identity and restart policy are not verified; a hooked page does not establish sign-in, and **notification delivery is never verified**. A healthy overall state means recent checks, not guaranteed detection. History's processed state is unknown because the backend does not record it; the latest 500 events and 100 health records are displayed. The app displays no names, message content or target UUID. It reads the existing SQLite database in read-only mode; SQLite may need its existing WAL/shared-memory files.
 
-LaunchAgents require a logged-in GUI session; no monitoring occurs before login, while the machine sleeps, or while the watcher is stopped. FileVault may prevent reaching login until unlocked; a locked screen after login is different. No alerts can run during shutdown or sleep, and sleep-gap start times are approximate. A hooked `/web` page may still be signed out. UUID candidate semantics and delivery are not proven, and group chats are excluded. Settings and process controls are not part of Stage 1.
+LaunchAgents require a logged-in GUI session; no monitoring occurs before login, while the machine sleeps, or while the watcher is stopped. FileVault may prevent reaching login until unlocked; a locked screen after login is different. No alerts can run during shutdown or sleep, and sleep-gap start times are approximate. A hooked `/web` page may still be signed out. UUID candidate semantics and delivery are not proven, and group chats are excluded. Stage 2 controls and settings require validation on the Pro; they have only been exercised with mocks and fixtures on the Air.
 
 For development-only simulated data, create a **new** absolute fixture directory using `node app/create-fixture.js /absolute/new/path healthy` (Node 22.13+), and launch the app with `--fixture /absolute/new/path`. Fixture mode labels itself as simulated and never probes real agents or Chrome. `degraded` and `down` fixtures can be generated instead of `healthy`; do not point fixture mode at real data. The fixture accepts `--fixture-state down` to simulate an unreachable debug endpoint.
+
+### Planned
+
+- User-authored, local-only labels for contact IDs and easier target selection. Automatically capturing names would change the current privacy posture and requires separate explicit opt-in; showing recently seen non-target IDs also requires a privacy and history-filter decision. Neither is implemented.
+- A simpler default interface with an optional Advanced mode for history, diagnostics and detailed settings. This is not implemented yet.
 
 ## Quick start on the Pro
 

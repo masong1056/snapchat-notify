@@ -12,6 +12,9 @@ final class AppModel: ObservableObject {
     @Published var newestFirst = true
     @Published var showHealth = true
     @Published var refreshedAt: Date?
+    @Published var busy = false
+    @Published var operationMessage: String?
+    @Published var installationMessage: String?
     let fixtureMode: Bool
     private let fixtureState: String
     private var refreshing = false
@@ -100,19 +103,112 @@ final class AppModel: ObservableObject {
             let state = StateReader().read(checkout: checkout, agents: agents, endpoint: endpoint, now: fixtureNow ?? Date(),
                 pidCheck: { fixture ? .available : StateReader.processLiveness($0) })
             let history: Result<HistorySnapshot, Error>
+            let installation: String?
+            if fixture { installation = "Fixture: agent installation is simulated." }
+            else {
+                do {
+                    let client = LaunchctlClient(checkout: checkout)
+                    installation = try Agent.allCases.allSatisfy { try client.installed($0) } ? nil :
+                        "Not installed for this checkout. Run node helper/cli.js install-agent in Terminal."
+                } catch { installation = error.localizedDescription }
+            }
             do {
                 history = .success(try HistoryReader().read(database: checkout.appendingPathComponent("helper/data/history.sqlite"),
                                                            filter: filter, newestFirst: newestFirst))
             } catch { history = .failure(error) }
-            return (state, history)
+            return (state, history, installation)
         }.value
         guard self.checkout == checkout else { return }
         status = result.0
+        installationMessage = result.2
         switch result.1 {
         case .success(let value): history = value; historyError = nil
         case .failure(let error): history = nil; historyError = error.localizedDescription
         }
         refreshedAt = Date()
+    }
+
+    func runControl(_ action: String) async {
+        guard !busy, let checkout else { return }
+        guard !fixtureMode else { operationMessage = "Controls are disabled in fixture mode."; return }
+        busy = true
+        operationMessage = nil
+        var result: String
+        if action == "open" {
+            result = await Task.detached(priority: .userInitiated) {
+                do {
+                    let browser = LoopbackBrowser(client: LaunchctlClient(checkout: checkout))
+                    return try await OpenWebController().open(using: browser)
+                } catch { return error.localizedDescription }
+            }.value
+        } else {
+            result = await Task.detached(priority: .userInitiated) {
+                do {
+                    let previous = WatcherSnapshot(checkout: checkout)
+                    let started = Date()
+                    let controller = AgentController(client: LaunchctlClient(checkout: checkout), verifyWatcher: {
+                        try WatcherSnapshot.waitForRestart(checkout: checkout, previous: previous, started: started)
+                    })
+                    switch action {
+                    case "start": try controller.start(); return "Agents loaded. Check the dashboard for connection status."
+                    case "stop": try controller.stop(); return "Agents unloaded. Monitoring is off until started or next login."
+                    case "restart": try controller.restart(); return "Agents restarted; a new watcher heartbeat was observed. Check connection status."
+                    default: return "Unknown action."
+                    }
+                } catch { return "\(error.localizedDescription) Check current agent status; an earlier step may have completed." }
+            }.value
+        }
+        if action == "restart" && result.hasPrefix("Agents restarted;") {
+            let recovered = await Task.detached(priority: .utility) {
+                let deadline = Date().addingTimeInterval(30)
+                repeat {
+                    let probes = Probes()
+                    let agents = probes.agents()
+                    let endpoint = await probes.endpoint()
+                    let state = StateReader().read(checkout: checkout, agents: agents, endpoint: endpoint)
+                    if state.overall.level == .healthy { return true }
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                } while Date() < deadline
+                return false
+            }.value
+            result = recovered ? "Agents restarted; watcher heartbeat and monitor checks recovered. Delivery remains unverified." :
+                "Watcher restarted, but monitoring recovery was not verified within 30 seconds. Check the dashboard."
+        }
+        operationMessage = result
+        busy = false
+        await refresh()
+    }
+
+    func applySettings(_ document: ConfigDocument, draft: SettingsDraft) async -> Bool {
+        guard !busy, let checkout else { return false }
+        guard !fixtureMode else { operationMessage = "Saving is disabled in fixture mode."; return false }
+        busy = true
+        operationMessage = nil
+        let outcome: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+            do {
+                let client = LaunchctlClient(checkout: checkout)
+                guard try client.installed(.watcher), try client.loaded(.watcher) else {
+                    throw ControlError.unavailable("Watcher agent is not running. Start monitoring before applying settings.")
+                }
+                let node = try client.nodePath()
+                try SettingsStore(checkout: checkout).apply(document: document, draft: draft,
+                    validateBackend: { try BackendValidator().validate(node: node, checkout: checkout, candidate: $0) },
+                    restart: {
+                        let previous = WatcherSnapshot(checkout: checkout)
+                        let started = Date()
+                        try AgentController(client: client, verifyWatcher: {
+                            try WatcherSnapshot.waitForRestart(checkout: checkout, previous: previous, started: started)
+                        }).restartWatcher()
+                    })
+                return .success(())
+            } catch { return .failure(error) }
+        }.value
+        busy = false
+        await refresh()
+        switch outcome {
+        case .success: operationMessage = "Settings applied; watcher restarted with a new heartbeat."; return true
+        case .failure(let error): operationMessage = error.localizedDescription; return false
+        }
     }
 }
 
@@ -144,13 +240,16 @@ struct MenuContent: View {
         }
         Text("Delivery unverified")
         Divider()
+        MenuMonitoringControls()
+        if let message = model.operationMessage { Text(message) }
+        Divider()
         Button("Quit app") { NSApplication.shared.terminate(nil) }
     }
 }
 
 struct MainView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var selection = "Dashboard"
+    @State private var selection = SectionID.dashboard
     var body: some View {
         VStack(spacing: 0) {
             if model.fixtureMode {
@@ -167,21 +266,33 @@ struct MainView: View {
                 }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 NavigationSplitView {
-                    List(["Dashboard", "History", "Diagnostics"], id: \.self, selection: $selection) { item in
-                        Text(item).tag(item)
+                    List(SectionID.allCases, selection: $selection) { item in
+                        Text(item.title).tag(item)
                     }.navigationSplitViewColumnWidth(min: 150, ideal: 180)
                 } detail: {
                     Group {
                         switch selection {
-                        case "History": HistoryView()
-                        case "Diagnostics": DiagnosticsView()
+                        case .history: HistoryView()
+                        case .diagnostics: DiagnosticsView()
+                        case .settings: SettingsView()
                         default: DashboardView()
                         }
                     }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
         }
+        .onAppear {
+            if model.fixtureMode,
+               let name = ProcessInfo.processInfo.environment["SNAP_NOTIFY_FIXTURE_SECTION"],
+               let section = SectionID(rawValue: name) { selection = section }
+        }
     }
+}
+
+enum SectionID: String, CaseIterable, Identifiable {
+    case dashboard, history, diagnostics, settings
+    var id: String { rawValue }
+    var title: String { rawValue.capitalized }
 }
 
 private func dateText(_ date: Date?) -> String {
@@ -201,7 +312,7 @@ struct SignalRow: View {
         HStack(alignment: .top) {
             Text(title).frame(width: 180, alignment: .leading)
             VStack(alignment: .leading) {
-                Text(signal.level.rawValue).bold()
+                Text(signal.label).bold()
                 Text(signal.detail).foregroundStyle(.secondary)
             }
         }.padding(.vertical, 3)
@@ -215,6 +326,9 @@ struct DashboardView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Dashboard").font(.largeTitle.bold())
                 Text("The app is open; monitoring runs separately.").foregroundStyle(.secondary)
+                MonitoringControls()
+                if let message = model.operationMessage { Text(message).foregroundStyle(.secondary) }
+                if let message = model.installationMessage { Text(message).foregroundStyle(.orange) }
                 if let status = model.status {
                     SignalRow(title: "Overall monitoring", signal: status.overall)
                     SignalRow(title: "Watcher", signal: status.watcher)
@@ -292,12 +406,12 @@ struct DiagnosticsView: View {
                 Text("Chrome agent: \(agentText(model.status?.agents.chrome))")
                 Text("Watcher agent: \(agentText(model.status?.agents.watcher))")
                 Text("Monitor state schema: \(model.status?.updatedAt == nil ? "Unknown" : "1")")
-                Text("App: Stage 1 • macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
+                Text("App: Stage 2 • macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
                 Text("Refreshed: \(dateText(model.refreshedAt))")
                 ForEach(model.status?.diagnostics ?? [], id: \.self) { Text($0).foregroundStyle(.orange) }
                 if let error = model.historyError { Text(error).foregroundStyle(.red) }
                 if !model.fixtureMode { Button("Choose another checkout…") { model.chooseCheckout() } }
-                Text("Settings and agent controls are not available in Stage 1.").foregroundStyle(.secondary)
+                Text("Actions only control the existing LaunchAgents.").foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
     }
