@@ -46,6 +46,9 @@ test("configuration is backward-compatible, quiet by default and rejects unsafe 
     { targetUuid: uuid, confirmedTargetUuid: uuid, trigger: { enabled: true } },
     { targetUuid: uuid, confirmedTargetUuid: "08a90cb8-21a9-5c6a-ac01-951f7277f003", trigger: { enabled: true, script: "/tmp/example.sh" } },
     { targetUuid: uuid, history: { retentionDays: 0 } },
+    { targetUuid: uuid, monitor: { alerts: { enabled: "yes" } } },
+    { targetUuid: uuid, monitor: { gapSeconds: 0 } },
+    { targetUuid: uuid, monitor: { alerts: { unknown: true } } },
     { targetUuid: uuid, typo: true }
   ]) assert.throws(() => validateConfig(input));
 });
@@ -219,7 +222,7 @@ test("history and status CLI commands use existing JSONL without overwriting exp
   const dir = temporary(t);
   const helper = path.join(dir, "helper");
   fs.mkdirSync(path.join(helper, "data"), { recursive: true });
-  for (const file of ["cli.js", "lib.js", "cdp.js", "hook.js", "config.js", "history.js", "pipeline.js", "triggers.js", "agents.js", "lock.js"]) {
+  for (const file of ["cli.js", "lib.js", "cdp.js", "hook.js", "config.js", "history.js", "pipeline.js", "triggers.js", "agents.js", "lock.js", "monitor.js"]) {
     fs.copyFileSync(path.join(__dirname, "..", file), path.join(helper, file));
   }
   fs.writeFileSync(path.join(helper, "config.json"), JSON.stringify({ targetUuid: uuid }));
@@ -233,7 +236,7 @@ test("history and status CLI commands use existing JSONL without overwriting exp
   assert.match(cli("history", "import"), /Imported 2 records; skipped 1/);
   assert.equal(JSON.parse(cli("history", "list")).filter((record) => record.record_type === "event").length, 1);
   const status = JSON.parse(cli("status"));
-  assert.equal(status.connection, "last seen connected");
+  assert.equal(status.connection, "down");
   assert.equal(status.last_event.nonce, other.nonce);
   const exportFile = path.join(dir, "out.csv");
   cli("history", "export", "csv", exportFile);

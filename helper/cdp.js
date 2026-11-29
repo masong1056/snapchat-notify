@@ -3,11 +3,18 @@
 const { allowedTarget, allowedOrigin, debugWebSocket, notificationRecords } = require("./lib");
 const { hookSource } = require("./hook");
 
+function appPage(info) {
+  if (!allowedTarget(info) || info.type !== "page") return false;
+  const pathname = new URL(info.url).pathname;
+  return pathname === "/web" || pathname.startsWith("/web/");
+}
+
 class CdpWatcher {
-  constructor({ config, options, record, fetchImpl = fetch, WebSocketImpl = WebSocket, retryDelay = 3000 }) {
+  constructor({ config, options, record, onState = () => {}, fetchImpl = fetch, WebSocketImpl = WebSocket, retryDelay = 3000 }) {
     this.config = config;
     this.options = options;
     this.record = record;
+    this.onState = onState;
     this.fetchImpl = fetchImpl;
     this.WebSocketImpl = WebSocketImpl;
     this.retryDelay = retryDelay;
@@ -16,7 +23,21 @@ class CdpWatcher {
     this.targets = new Map();
     this.sessions = new Map();
     this.attaching = new Set();
+    this.pageIds = new Set();
+    this.connected = false;
     this.stopped = false;
+  }
+
+  notifyState() {
+    let reason = "debug-port-unreachable";
+    if (this.connected) {
+      reason = this.pageIds.size ? "page-unattached" : "page-missing";
+      if ([...this.pageIds].some((id) => this.targets.get(id)?.hookReady)) reason = "none";
+    }
+    try { this.onState(reason === "none", reason); } catch {
+      this.failure = new Error("Cannot update local monitoring state.");
+      this.stop();
+    }
   }
 
   health(health, fields = {}) {
@@ -47,12 +68,15 @@ class CdpWatcher {
     if (!sessionId) return;
     this.sessions.delete(sessionId);
     this.targets.delete(targetId);
+    this.notifyState();
     await this.request("Target.detachFromTarget", { sessionId });
   }
 
   async consider(info) {
     if (!info || typeof info.targetId !== "string") return;
     const id = info.targetId;
+    if (appPage(info)) this.pageIds.add(id); else this.pageIds.delete(id);
+    this.notifyState();
     const existing = this.targets.get(id);
     if (!allowedTarget(info)) {
       if (existing) await this.detach(id);
@@ -60,6 +84,14 @@ class CdpWatcher {
     }
     if (existing) {
       existing.info = info;
+      if (appPage(info) && !existing.hookReady && !this.attaching.has(id)) {
+        try {
+          const result = await this.request("Runtime.evaluate", { expression: hookSource, returnByValue: true }, existing.sessionId);
+          existing.hookReady = !result.exceptionDetails && Array.isArray(result.result?.value) &&
+            result.result.value.some((hook) => ["page-notification", "page-show-notification"].includes(hook));
+          this.notifyState();
+        } catch { this.health("hook-install-failed", { target_type: info.type }); }
+      }
       return;
     }
     if (this.attaching.has(id)) return;
@@ -87,6 +119,9 @@ class CdpWatcher {
       if (evaluated.exceptionDetails) throw new Error("Hook evaluation failed");
       const hooks = Array.isArray(evaluated.result?.value) ? evaluated.result.value.filter((value) =>
         ["page-notification", "page-show-notification", "worker-show-notification"].includes(value)) : [];
+      this.targets.get(id).hookReady = latest.type === "page" &&
+        hooks.some((hook) => ["page-notification", "page-show-notification"].includes(hook));
+      this.notifyState();
       this.health(hooks.length ? "hook-installed" : "hook-unavailable", { target_type: latest.type, hooks });
     } catch (error) {
       this.health("hook-install-failed", { target_type: info.type });
@@ -116,10 +151,13 @@ class CdpWatcher {
       const target = this.targets.get(message.params?.targetId);
       if (target) this.sessions.delete(target.sessionId);
       this.targets.delete(message.params?.targetId);
+      this.pageIds.delete(message.params?.targetId);
+      this.notifyState();
     } else if (message.method === "Target.detachedFromTarget") {
       const session = this.sessions.get(message.params?.sessionId);
       if (session) this.targets.delete(session.targetId);
       this.sessions.delete(message.params?.sessionId);
+      this.notifyState();
     } else if (message.method === "Runtime.executionContextCreated") {
       const session = this.sessions.get(message.sessionId);
       const context = message.params?.context;
@@ -130,7 +168,11 @@ class CdpWatcher {
     } else if (message.method === "Runtime.executionContextDestroyed") {
       this.sessions.get(message.sessionId)?.contexts.delete(message.params?.executionContextId);
     } else if (message.method === "Runtime.executionContextsCleared") {
-      this.sessions.get(message.sessionId)?.contexts.clear();
+      const session = this.sessions.get(message.sessionId);
+      session?.contexts.clear();
+      const target = session && this.targets.get(session.targetId);
+      if (target && session.type === "page") target.hookReady = false;
+      this.notifyState();
     } else if (message.method === "Runtime.bindingCalled") {
       const session = this.sessions.get(message.sessionId);
       const params = message.params;
@@ -182,20 +224,31 @@ class CdpWatcher {
     let refresh;
     try {
       this.health("cdp-connected");
+      this.connected = true;
+      this.notifyState();
       refresh = setInterval(async () => {
         if (refreshing) return;
         refreshing = true;
         try {
           const { targetInfos } = await this.request("Target.getTargets");
+          this.connected = true;
+          this.pageIds = new Set(targetInfos.filter(appPage).map((info) => info.targetId));
           for (const info of targetInfos) await this.consider(info);
+          this.notifyState();
         } catch {
-          if (socket.readyState === 1) this.health("target-scan-failed");
+          if (socket.readyState === 1) {
+            this.connected = false;
+            this.notifyState();
+            this.health("target-scan-failed");
+          }
         } finally {
           refreshing = false;
         }
       }, 5000);
       await this.request("Target.setDiscoverTargets", { discover: true });
       const { targetInfos } = await this.request("Target.getTargets");
+      this.pageIds = new Set(targetInfos.filter(appPage).map((info) => info.targetId));
+      this.notifyState();
       for (const info of targetInfos) await this.consider(info);
       await closed;
     } finally {
@@ -209,6 +262,9 @@ class CdpWatcher {
       this.targets.clear();
       this.sessions.clear();
       this.attaching.clear();
+      this.pageIds.clear();
+      this.connected = false;
+      this.notifyState();
       this.health("disconnected");
     }
   }
@@ -238,4 +294,4 @@ class CdpWatcher {
   }
 }
 
-module.exports = { CdpWatcher };
+module.exports = { CdpWatcher, appPage };

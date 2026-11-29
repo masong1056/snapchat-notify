@@ -8,7 +8,10 @@ const { EVENT_TYPES, UUID, historyAccepts } = require("./config");
 
 const HEALTH = new Set(["cdp-connected", "target-attached", "hook-installed", "hook-unavailable",
   "hook-install-failed", "invalid-cdp-message", "target-error", "target-scan-failed",
-  "invalid-hook-report", "hook-report-failed", "disconnected", "history-error", "watcher-stopped"]);
+  "invalid-hook-report", "hook-report-failed", "disconnected", "history-error", "watcher-stopped",
+  "watcher-started", "watcher-restarted", "gap-started", "gap-down", "gap-recovered", "gap-reason-changed",
+  "alert-started", "alert-dry-run", "alert-success", "alert-failure", "alert-timeout",
+  "alert-queued", "alert-superseded", "alert-skipped-cooldown"]);
 const HOOKS = new Set(["page-notification", "page-show-notification", "worker-show-notification"]);
 const IDENTITIES = new Set(["uuid-candidate", "display-name", "unconfirmed"]);
 const TRIGGER_STATUSES = new Set(["started", "dry_run", "success", "failure", "timeout",
@@ -32,7 +35,14 @@ function sanitized(record, targetUuid = "") {
     const targetType = ["page", "service_worker"].includes(record.target_type) ? record.target_type : null;
     const id = typeof record.nonce === "string" && UUID.test(record.nonce) ? record.nonce.toLowerCase() :
       crypto.createHash("sha256").update(JSON.stringify([record.observed_at, record.health, targetType])).digest("hex");
-    return { record_type: "health", observed_at: record.observed_at, health: record.health, target_type: targetType, id };
+    const state = ["healthy", "degraded", "down"].includes(record.state) ? record.state : null;
+    const reason = ["none", "debug-port-unreachable", "page-missing", "page-unattached", "watcher-stopped", "watcher-unresponsive"].includes(record.reason) ? record.reason : null;
+    const transition = ["down", "recovered"].includes(record.transition) ? record.transition : null;
+    const gap = Number.isSafeInteger(record.gap_duration_ms) && record.gap_duration_ms >= 0 ? record.gap_duration_ms : null;
+    const duration = Number.isSafeInteger(record.duration_ms) && record.duration_ms >= 0 ? record.duration_ms : null;
+    const exit = Number.isInteger(record.exit_code) ? record.exit_code : null;
+    return { record_type: "health", observed_at: record.observed_at, health: record.health, target_type: targetType,
+      id, state, reason, transition, gap_duration_ms: gap, duration_ms: duration, exit_code: exit };
   }
   if (record.record_type === "trigger" && UUID.test(record.attempt_id) && UUID.test(record.nonce) &&
       EVENT_TYPES.includes(record.event_type) && ["shortcut", "script"].includes(record.trigger_kind) &&
@@ -56,7 +66,7 @@ class History {
     try {
       this.db.exec("PRAGMA busy_timeout=1000; PRAGMA journal_mode=WAL;");
       const version = this.db.prepare("PRAGMA user_version").get().user_version;
-      if (version > 1) throw new Error(`Unsupported history schema version ${version}.`);
+      if (version > 2) throw new Error(`Unsupported history schema version ${version}.`);
       if (version === 0) this.db.exec(`
         BEGIN;
         CREATE TABLE events (nonce TEXT PRIMARY KEY, observed_at TEXT NOT NULL, event_type TEXT NOT NULL,
@@ -67,6 +77,17 @@ class History {
           event_type TEXT NOT NULL, nonce TEXT NOT NULL, trigger_kind TEXT NOT NULL,
           exit_code INTEGER, duration_ms INTEGER, PRIMARY KEY (attempt_id, status));
         PRAGMA user_version=1;
+        COMMIT;
+      `);
+      if (version < 2) this.db.exec(`
+        BEGIN;
+        ALTER TABLE health ADD COLUMN state TEXT;
+        ALTER TABLE health ADD COLUMN reason TEXT;
+        ALTER TABLE health ADD COLUMN transition TEXT;
+        ALTER TABLE health ADD COLUMN gap_duration_ms INTEGER;
+        ALTER TABLE health ADD COLUMN duration_ms INTEGER;
+        ALTER TABLE health ADD COLUMN exit_code INTEGER;
+        PRAGMA user_version=2;
         COMMIT;
       `);
       this.retentionDays = retentionDays;
@@ -96,8 +117,9 @@ class History {
     ).run(safe.nonce, safe.observed_at, safe.event_type, Number(safe.is_target), safe.identity_basis,
       safe.confidence, safe.hook, safe.contact_uuid).changes > 0;
     if (safe.record_type === "health") return this.db.prepare(
-      "INSERT OR IGNORE INTO health VALUES (?, ?, ?, ?)"
-    ).run(safe.id, safe.observed_at, safe.health, safe.target_type).changes > 0;
+      "INSERT OR IGNORE INTO health VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+    ).run(safe.id, safe.observed_at, safe.health, safe.target_type, safe.state, safe.reason,
+      safe.transition, safe.gap_duration_ms, safe.duration_ms, safe.exit_code).changes > 0;
     return this.db.prepare("INSERT OR IGNORE INTO triggers VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(
       safe.attempt_id, safe.status, safe.observed_at, safe.event_type, safe.nonce,
       safe.trigger_kind, safe.exit_code, safe.duration_ms).changes > 0;
@@ -105,7 +127,7 @@ class History {
 
   list(limit = 100) {
     const events = this.db.prepare("SELECT 'event' AS record_type, observed_at, event_type, is_target, identity_basis, confidence, hook, nonce, contact_uuid FROM events ORDER BY observed_at DESC LIMIT ?").all(limit);
-    const health = this.db.prepare("SELECT 'health' AS record_type, observed_at, health, target_type, id FROM health ORDER BY observed_at DESC LIMIT ?").all(limit);
+    const health = this.db.prepare("SELECT 'health' AS record_type, observed_at, health, target_type, id, state, reason, transition, gap_duration_ms, duration_ms, exit_code FROM health ORDER BY observed_at DESC LIMIT ?").all(limit);
     const triggers = this.db.prepare("SELECT 'trigger' AS record_type, observed_at, event_type, nonce, attempt_id, trigger_kind, status, exit_code, duration_ms FROM triggers ORDER BY observed_at DESC LIMIT ?").all(limit);
     return [...events.map((event) => ({ ...event, is_target: Boolean(event.is_target) })), ...health, ...triggers]
       .sort((a, b) => b.observed_at.localeCompare(a.observed_at)).slice(0, limit < 0 ? undefined : limit);
@@ -135,7 +157,7 @@ async function importJsonl(history, filename, config) {
 function toCsv(records) {
   const fields = ["record_type", "observed_at", "event_type", "is_target", "identity_basis", "confidence",
     "hook", "nonce", "contact_uuid", "health", "target_type", "id", "attempt_id", "trigger_kind",
-    "status", "exit_code", "duration_ms"];
+    "status", "exit_code", "duration_ms", "state", "reason", "transition", "gap_duration_ms"];
   const cell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
   return `${fields.join(",")}\n${records.map((record) => fields.map((field) => cell(record[field])).join(",")).join("\n")}\n`;
 }

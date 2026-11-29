@@ -10,7 +10,8 @@ const { CdpWatcher } = require("./cdp");
 const { History, importJsonl, toCsv } = require("./history");
 const { Pipeline } = require("./pipeline");
 const { manageAgents } = require("./agents");
-const { acquireLock } = require("./lock");
+const { acquireLock, alive } = require("./lock");
+const { GapMonitor, readState, statusFromState } = require("./monitor");
 
 const root = __dirname;
 const log = path.join(root, "data", "events.jsonl");
@@ -18,10 +19,21 @@ const rawLog = path.join(root, "data", "raw.jsonl");
 const database = path.join(root, "data", "history.sqlite");
 const stateFile = path.join(root, "data", "trigger-state.json");
 const lockFile = path.join(root, "data", "watch.lock");
+const monitorStateFile = path.join(root, "data", "monitor-state.json");
 const usage = "Usage: node helper/cli.js watch [--discovery] [--raw] | tail [--follow] | export <new-file> | purge-raw | status | history list [limit] | history export <json|csv> <new-file> | history import [jsonl-file] | install-agent | uninstall-agent | agent-status";
 
 async function showStatus() {
-  const result = { connection: "unknown", last_connection_health: null, last_event: null, last_trigger: null };
+  let running = false;
+  try {
+    const lock = JSON.parse(fs.readFileSync(lockFile, "utf8"));
+    if (!Number.isSafeInteger(lock.pid) || lock.pid < 1) throw new Error("Invalid watcher lock.");
+    running = alive(lock.pid);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  const config = loadConfig(path.join(root, "config.json"));
+  const result = { ...statusFromState(readState(monitorStateFile), running, Date.now(), config.monitor.gapSeconds),
+    last_connection_health: null, last_event: null, last_trigger: null };
   try {
     const lines = readline.createInterface({ input: fs.createReadStream(log), crlfDelay: Infinity });
     for await (const line of lines) {
@@ -29,7 +41,6 @@ async function showStatus() {
       let record;
       try { record = JSON.parse(line); } catch { throw new Error("Local JSONL contains invalid JSON."); }
       if (record.record_type === "health" && ["cdp-connected", "disconnected", "watcher-stopped"].includes(record.health)) {
-        result.connection = record.health === "cdp-connected" ? "last seen connected" : "last seen disconnected";
         result.last_connection_health = { observed_at: record.observed_at, health: record.health };
       }
       if (record.record_type === "event") result.last_event = record;
@@ -83,17 +94,30 @@ async function main(args) {
     if (options.raw) console.error("WARNING: raw notification titles and bodies will be stored locally in helper/data/raw.jsonl.");
     const release = acquireLock(lockFile);
     let pipeline;
+    let monitor;
     try {
       pipeline = new Pipeline({ config, log, rawLog, database, stateFile });
+      monitor = new GapMonitor({ config: config.monitor, stateFile: monitorStateFile, record: (record) => pipeline.record(record) });
       console.log("Watching loopback Chrome; notification attempts and health are logged locally. Press Ctrl+C to stop.");
-      const watcher = new CdpWatcher({ config, options, record: (record, raw = false) => pipeline.record(record, raw) });
+      const watcher = new CdpWatcher({ config, options, record: (record, raw = false) => pipeline.record(record, raw),
+        onState: (healthy, reason) => monitor.update(healthy, reason) });
       process.once("SIGINT", () => watcher.stop());
       process.once("SIGTERM", () => watcher.stop());
+      const timer = setInterval(() => {
+        try { monitor.tick(); } catch {
+          watcher.failure = new Error("Cannot update local monitoring state.");
+          watcher.stop();
+        }
+      }, 5000);
       try { await watcher.run(); } finally {
-        pipeline.record({ record_type: "health", observed_at: new Date().toISOString(), health: "watcher-stopped" });
+        clearInterval(timer);
+        monitor.stop();
       }
     } finally {
-      try { if (pipeline) await pipeline.close(); } finally { release(); }
+      try {
+        if (monitor) await monitor.drain();
+        if (pipeline) await pipeline.close();
+      } finally { release(); }
     }
   } else if (command === "tail" && (rest.length === 0 || (rest.length === 1 && rest[0] === "--follow"))) {
     showTail(rest.length === 1);

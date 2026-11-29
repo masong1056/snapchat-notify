@@ -16,5 +16,14 @@
     "timeoutSeconds": 30,
     "shortcut": "",
     "script": ""
+  },
+  "monitor": {
+    "gapSeconds": 120,
+    "alerts": {
+      "enabled": false,
+      "dryRun": true,
+      "cooldownSeconds": 300,
+      "timeoutSeconds": 10
+    }
   }
 }

@@ -40,7 +40,7 @@ function text(value, label, max) {
 }
 
 function validateConfig(input) {
-  object(input, "root", ["targetUuid", "targetName", "confirmedTargetUuid", "history", "trigger"]);
+  object(input, "root", ["targetUuid", "targetName", "confirmedTargetUuid", "history", "trigger", "monitor"]);
   const targetUuid = text(input.targetUuid, "targetUuid", 36).toLowerCase();
   const targetName = text(input.targetName, "targetName", 256);
   if ((targetUuid && !UUID.test(targetUuid)) || (!targetUuid && !targetName)) {
@@ -50,6 +50,8 @@ function validateConfig(input) {
   if (confirmedTargetUuid && !UUID.test(confirmedTargetUuid)) throw new Error("Invalid confirmedTargetUuid.");
   const h = object(input.history === undefined ? {} : input.history, "history", ["targetOnly", "eventTypes", "retentionDays", "jsonlAll"]);
   const t = object(input.trigger === undefined ? {} : input.trigger, "trigger", ["enabled", "dryRun", "eventTypes", "cooldownSeconds", "timeoutSeconds", "shortcut", "script"]);
+  const m = object(input.monitor === undefined ? {} : input.monitor, "monitor", ["gapSeconds", "alerts"]);
+  const a = object(m.alerts === undefined ? {} : m.alerts, "monitor.alerts", ["enabled", "dryRun", "cooldownSeconds", "timeoutSeconds"]);
   const history = {
     targetOnly: boolean(h.targetOnly, true, "history.targetOnly"),
     eventTypes: types(h.eventTypes, EVENT_TYPES, "history.eventTypes"),
@@ -65,11 +67,20 @@ function validateConfig(input) {
     shortcut: text(t.shortcut, "trigger.shortcut", 256),
     script: text(t.script, "trigger.script", 4096)
   };
+  const monitor = {
+    gapSeconds: integer(m.gapSeconds, 120, 1, 86400, "monitor.gapSeconds"),
+    alerts: {
+      enabled: boolean(a.enabled, false, "monitor.alerts.enabled"),
+      dryRun: boolean(a.dryRun, true, "monitor.alerts.dryRun"),
+      cooldownSeconds: integer(a.cooldownSeconds, 300, 0, 86400, "monitor.alerts.cooldownSeconds"),
+      timeoutSeconds: integer(a.timeoutSeconds, 10, 1, 3600, "monitor.alerts.timeoutSeconds")
+    }
+  };
   if (trigger.script && !path.isAbsolute(trigger.script)) throw new Error("trigger.script must be an absolute path.");
   if (trigger.enabled && (!targetUuid || confirmedTargetUuid !== targetUuid || (!trigger.shortcut && !trigger.script))) {
     throw new Error("Enabling triggers requires matching targetUuid and confirmedTargetUuid, and a shortcut or script.");
   }
-  return { targetUuid, targetName, confirmedTargetUuid, history, trigger };
+  return { targetUuid, targetName, confirmedTargetUuid, history, trigger, monitor };
 }
 
 function loadConfig(filename) {
