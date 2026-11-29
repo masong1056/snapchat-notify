@@ -121,11 +121,15 @@ final class MigrationTests: XCTestCase {
             INSERT INTO observations VALUES('private-handle','Private title');
             """, nil, nil, nil), SQLITE_OK)
         sqlite3_close(db)
+        let diagnostic = f.source.appendingPathComponent("helper/data/contacts-discovery-diagnostic.json")
+        try Data(#"{"version":1,"started":1}"#.utf8).write(to: diagnostic)
         let before = try Data(contentsOf: original)
         let migration = service(f)
         try migration.migrate(source: f.source, bundled: f.bundle)
         XCTAssertEqual(try Data(contentsOf: original), before)
         let copy = migration.destination.appendingPathComponent("helper/data/contacts.sqlite")
+        XCTAssertEqual(try Data(contentsOf: migration.destination.appendingPathComponent("helper/data/contacts-discovery-diagnostic.json")),
+                       try Data(contentsOf: diagnostic))
         XCTAssertEqual(sqlite3_open_v2(copy.path, &db, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
         var statement: OpaquePointer?
         XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT count(*) FROM observations", -1, &statement, nil), SQLITE_OK)

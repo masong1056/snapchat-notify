@@ -543,7 +543,7 @@ struct MainView: View {
                     .frame(maxWidth: .infinity).padding(6).background(.orange.opacity(0.25))
             }
             if model.discoveryActive {
-                Text("Contact discovery is active — titles and conversation tags may be stored locally.")
+                Text("Contact discovery is active — titles and UUID candidates may be stored locally.")
                     .frame(maxWidth: .infinity).padding(6).background(.yellow.opacity(0.25))
             } else if model.discoveryUnavailable {
                 Text("Discovery status is unavailable; discovery may still be active.")

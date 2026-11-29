@@ -23,9 +23,9 @@ struct ContactsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Contacts").font(.largeTitle.bold())
-                Text("Names and conversation tags are stored locally only. A tag is not a verified contact ID; group conversations may be ambiguous. Message bodies are not added to contacts.")
+                Text("Names and UUID candidates are stored locally only. A candidate is not a verified contact ID; group conversations may be ambiguous. Message bodies are not added to contacts.")
                     .foregroundStyle(.secondary)
-                Text("Discovery is off by default. While enabled, notification titles and tags can be stored, including the current target when its tag matches. Non-target events and raw captures are not recorded. It expires automatically.")
+                Text("Discovery is off by default. It records titles and candidates, including the current target when its existing UUID match succeeds. Non-target events and raw captures are not recorded. It expires automatically.")
                     .foregroundStyle(.secondary)
                 if model.fixtureMode {
                     Text("Fixture mode: contact changes and discovery are disabled.").foregroundStyle(.secondary)
@@ -66,9 +66,9 @@ struct ContactsView: View {
                                 }.font(.caption).foregroundStyle(.secondary)
                                 if contact.multipleNames || contact.duplicateName {
                                     Text(contact.multipleNames && contact.duplicateName ?
-                                         "Several names and tags overlap; verify before selecting." :
-                                         contact.multipleNames ? "Several titles were observed for this tag." :
-                                         "This name was observed for multiple tags.")
+                                         "Several names and candidates overlap; verify before selecting." :
+                                         contact.multipleNames ? "Several titles were observed for this candidate." :
+                                         "This name was observed for multiple candidates.")
                                         .font(.caption).foregroundStyle(.orange)
                                 }
                             }
@@ -105,13 +105,13 @@ struct ContactsView: View {
             }
             Button("Cancel", role: .cancel) { forgetContact = nil }
         } message: {
-            Text("The stored names, tag and local history labels will be removed. The configured target is not changed.")
+            Text("The stored names, candidate and local history labels will be removed. The configured target is not changed.")
         }
         .alert("Forget all contacts?", isPresented: $forgetAll) {
             Button("Forget all", role: .destructive) { Task { await model.runContacts("forget-all") } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("All stored names, tags and local history labels will be removed. The configured target is not changed.")
+            Text("All stored names, candidates and local history labels will be removed. The configured target is not changed.")
         }
     }
 }

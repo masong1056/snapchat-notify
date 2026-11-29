@@ -124,7 +124,7 @@ public struct MigrationService {
         object["EnvironmentVariables"] = environment
         return try PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0)
     }
-    private let copiedNames = ["events.jsonl", "raw.jsonl", "monitor-state.json", "trigger-state.json", "config.json.bak", "contacts-discovery.json",
+    private let copiedNames = ["events.jsonl", "raw.jsonl", "monitor-state.json", "trigger-state.json", "config.json.bak", "contacts-discovery.json", "contacts-discovery-diagnostic.json",
                                "agent-logs", "agent-logs/chrome.log", "agent-logs/chrome.log.1",
                                "agent-logs/watcher.log", "agent-logs/watcher.log.1"]
     private let ignoredNames = ["agents.json", "history.sqlite", "history.sqlite-wal", "history.sqlite-shm", "history.sqlite-journal",

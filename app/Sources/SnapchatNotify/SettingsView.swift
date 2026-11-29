@@ -80,7 +80,7 @@ struct SettingsView: View {
                 Form {
                     SettingsFields(draft: Binding(get: { draft! }, set: { draft = $0 }))
                     Section("Target") {
-                        Text("Identified by a conversation tag, not a verified contact ID. Group conversations may be ambiguous.")
+                        Text("Identified by a notification UUID candidate, not a verified contact ID. Group conversations may be ambiguous.")
                             .foregroundStyle(.secondary)
                         Picker("Choose by name", selection: Binding(
                             get: { draft?.targetHandle ?? "" },

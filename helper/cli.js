@@ -13,7 +13,7 @@ const { acquireLock, alive } = require("./lock");
 const { GapMonitor, readState, statusFromState } = require("./monitor");
 const { machineStatus } = require("./status-json");
 const { layout } = require("./layout");
-const { Contacts, discoveryState, startDiscovery, stopDiscovery, observeNotification, targetKey } = require("./contacts");
+const { Contacts, discoveryState, startDiscovery, stopDiscovery, observeNotification, targetKey, readDiscoveryDiagnostic } = require("./contacts");
 
 const root = __dirname;
 const storage = layout(root, process.env.SNAP_HOME);
@@ -25,6 +25,7 @@ const lockFile = path.join(storage.data, "watch.lock");
 const monitorStateFile = path.join(storage.data, "monitor-state.json");
 const contactsFile = path.join(storage.data, "contacts.sqlite");
 const discoveryFile = path.join(storage.data, "contacts-discovery.json");
+const discoveryDiagnosticFile = path.join(storage.data, "contacts-discovery-diagnostic.json");
 const usage = "Usage: node helper/cli.js watch [--discovery] [--raw] | tail [--follow] | export <new-file> | purge-raw | status [--json] | config validate <file> | history list [limit] | history export <json|csv> <new-file> | history import [jsonl-file] | install-agent | uninstall-agent | agent-status";
 
 async function showStatus(machine = false) {
@@ -146,7 +147,7 @@ async function main(args) {
         observe: (payload, isTarget = false) => {
           try {
             return observeNotification(payload, config.targetUuid, contactsFile, discoveryFile, config.history.retentionDays,
-              Date.now(), isTarget);
+              Date.now(), isTarget, discoveryDiagnosticFile);
           } catch {
             console.error("Contact discovery is unavailable; no contact was recorded.");
             return true;
@@ -183,7 +184,29 @@ async function main(args) {
     }
   } else if (command === "contacts") {
     const [action, ...args] = rest;
-    if (action === "state" && args.length === 0) {
+    if (action === "diagnostic" && args.length === 0) {
+      const state = discoveryState(discoveryFile);
+      const diagnostic = readDiscoveryDiagnostic(discoveryDiagnosticFile, state);
+      const config = loadConfig(path.join(storage.home, "config.json"));
+      let counts = null;
+      try {
+        const info = fs.lstatSync(contactsFile);
+        if (!info.isFile() || info.isSymbolicLink()) throw new Error("Invalid contacts database.");
+        const { DatabaseSync } = require("node:sqlite");
+        const db = new DatabaseSync(contactsFile, { readOnly: true });
+        try {
+          db.exec("PRAGMA busy_timeout=1000");
+          counts = {
+            contacts: db.prepare("SELECT count(*) AS count FROM contacts").get().count,
+            observations: db.prepare("SELECT count(*) AS count FROM observations").get().count,
+            current_target: db.prepare("SELECT count(*) AS count FROM contacts WHERE candidate=?").get(targetKey(config)).count
+          };
+        } finally { db.close(); }
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      console.log(JSON.stringify({ discovery_active: Boolean(state), ...diagnostic, counts }, null, 2));
+    } else if (action === "state" && args.length === 0) {
       const state = discoveryState(discoveryFile);
       console.log(JSON.stringify({ active: Boolean(state), expires: state?.expires ?? null }));
     } else if (action === "start" && args.length === 1 && ["10", "60", "1440"].includes(args[0])) {

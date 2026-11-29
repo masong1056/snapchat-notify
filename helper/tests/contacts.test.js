@@ -4,7 +4,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { Contacts, discoveryState, startDiscovery, stopDiscovery, observeNotification, targetKey } = require("../contacts");
+const { execFileSync, spawnSync } = require("node:child_process");
+const { Contacts, discoveryState, startDiscovery, stopDiscovery, observeNotification, targetKey, readDiscoveryDiagnostic } = require("../contacts");
 const { CdpWatcher } = require("../cdp");
 const { validateConfig } = require("../config");
 const { Pipeline } = require("../pipeline");
@@ -36,7 +37,7 @@ test("discovery is opt-in, expires, stops, and fails closed on malformed state",
   assert.throws(() => startDiscovery(file, 120000));
 });
 
-test("discovery records only a single tag-derived candidate and title while enabled", (t) => {
+test("discovery uses a single non-target tag or the existing target UUID match", (t) => {
   const dir = fixture(t);
   const state = path.join(dir, "state.json");
   const file = path.join(dir, "contacts.sqlite");
@@ -47,7 +48,7 @@ test("discovery records only a single tag-derived candidate and title while enab
   assert.equal(observeNotification({ ...payload, tagUuids: [B, C] }, A, file, state, 30, 1001), true);
   assert.equal(fs.existsSync(file), false);
   assert.equal(observeNotification(payload, A, file, state, 30, 1001), true);
-  assert.equal(observeNotification({ ...payload, title: "Current", tagUuids: [A] }, A, file, state, 30, 1002, true), true);
+  assert.equal(observeNotification({ ...payload, title: "Current", uuids: [A], tagUuids: [] }, A, file, state, 30, 1002, true), true);
   assert.equal(observeNotification({ ...payload, title: "Wrong tag", tagUuids: [C] }, A, file, state, 30, 1003, true), true);
   assert.equal(observeNotification(payload, A, file, state, 30, 601000), false);
   assert.equal(observeNotification({ ...payload, tagUuids: [A] }, A, file, state, 30, 601000, true), false);
@@ -150,12 +151,12 @@ test("target discovery runs after the action, without storing non-target history
       return observeNotification(payload, A, contactsFile, state, 30, Date.now(), isTarget);
     } });
   watcher.sessions.set("s", { type: "page", contexts: new Map([[1, true]]) });
-  const send = (id, title) => watcher.handleMessage({ data: JSON.stringify({ method: "Runtime.bindingCalled", sessionId: "s",
+  const send = (id, title, tags) => watcher.handleMessage({ data: JSON.stringify({ method: "Runtime.bindingCalled", sessionId: "s",
     params: { name: "__snapNotifyBinding", executionContextId: 1, payload: JSON.stringify(
-      { hook: "page-notification", title, body: "Sent you a chat", uuids: [id], tagUuids: [id] }) } }) });
+      { hook: "page-notification", title, body: "Sent you a chat", uuids: [id], tagUuids: tags }) } }) });
   startDiscovery(state, 600000);
-  send(A, "Current");
-  send(B, "Other");
+  send(A, "Current", []);
+  send(B, "Other", [B]);
   assert.deepEqual(order, ["action", "observe", "observe"]);
   callbacks[0](null);
   await pipeline.close();
@@ -170,4 +171,60 @@ test("target discovery runs after the action, without storing non-target history
   for (const file of [contactsFile, database, path.join(dir, "events.jsonl")]) {
     assert.equal(fs.readFileSync(file).includes(Buffer.from("Sent you a chat")), false);
   }
+});
+
+test("discovery diagnostic exposes only validated booleans, reasons and read-only counts", (t) => {
+  const home = fixture(t);
+  const dir = path.join(home, "data");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify({ targetUuid: A }));
+  const state = path.join(dir, "contacts-discovery.json");
+  const file = path.join(dir, "contacts.sqlite");
+  const diagnostic = path.join(dir, "contacts-discovery-diagnostic.json");
+  const now = Date.now();
+  startDiscovery(state, 600000, now);
+  observeNotification({ title: "Private target name", body: "Private body", uuids: [A], tagUuids: [] },
+    A, file, state, 30, now + 1, true, diagnostic);
+  observeNotification({ title: "Private other name", body: "Private body", uuids: [B], tagUuids: [B] },
+    A, file, state, 30, now + 2, false, diagnostic);
+  const current = discoveryState(state, now + 3);
+  const value = readDiscoveryDiagnostic(diagnostic, current);
+  assert.deepEqual(value.target, { discovery_active: true, is_target: true, tag_candidates: "zero",
+    tag_matches_target: false, uuid_matches_target: true, reason: "recorded" });
+  assert.equal(value.non_target.reason, "recorded");
+  assert.equal(fs.statSync(diagnostic).mode & 0o777, 0o600);
+  const before = fs.readFileSync(file);
+  const env = { ...process.env, SNAP_HOME: home };
+  const cli = path.join(__dirname, "..", "cli.js");
+  const output = execFileSync(process.execPath, [cli, "contacts", "diagnostic"], { env, encoding: "utf8" });
+  const report = JSON.parse(output);
+  assert.deepEqual(report.counts, { contacts: 2, observations: 2, current_target: 1 });
+  assert.equal(report.target.reason, "recorded");
+  assert.equal(fs.readFileSync(file).equals(before), true);
+  for (const secret of [A, B, "Private target name", "Private other name", "Private body"]) {
+    assert.equal(output.includes(secret), false);
+    assert.equal(fs.readFileSync(diagnostic, "utf8").includes(secret), false);
+  }
+  observeNotification({ title: "Bad target", uuids: [B], tagUuids: [A] },
+    A, file, state, 30, now + 3, true, diagnostic);
+  assert.deepEqual(readDiscoveryDiagnostic(diagnostic, current).target,
+    { discovery_active: true, is_target: true, tag_candidates: "one", tag_matches_target: true,
+      uuid_matches_target: false, reason: "target_uuid_not_observed" });
+  observeNotification({ title: "", uuids: [A], tagUuids: [A] },
+    A, file, state, 30, now + 4, true, diagnostic);
+  assert.equal(readDiscoveryDiagnostic(diagnostic, current).target.reason, "invalid_title");
+  observeNotification({ title: "No tag", uuids: [B], tagUuids: [] },
+    A, file, state, 30, now + 5, false, diagnostic);
+  assert.equal(readDiscoveryDiagnostic(diagnostic, current).non_target.reason, "invalid_tag");
+  const forged = JSON.parse(fs.readFileSync(diagnostic, "utf8"));
+  forged.target.extra = "Private body";
+  fs.writeFileSync(diagnostic, JSON.stringify(forged));
+  assert.equal(execFileSync(process.execPath, [cli, "contacts", "diagnostic"], { env, encoding: "utf8" }).includes("Private body"), false);
+  forged.target.reason = "Private target name";
+  fs.writeFileSync(diagnostic, JSON.stringify(forged));
+  const rejected = spawnSync(process.execPath, [cli, "contacts", "diagnostic"], { env, encoding: "utf8" });
+  assert.notEqual(rejected.status, 0);
+  assert.equal((rejected.stdout + rejected.stderr).includes("Private target name"), false);
+  stopDiscovery(state);
+  assert.equal(fs.existsSync(diagnostic), false);
 });

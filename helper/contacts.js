@@ -63,6 +63,8 @@ function startDiscovery(filename, duration, now = Date.now()) {
 
 function stopDiscovery(filename) {
   try { fs.unlinkSync(filename); } catch (error) { if (error.code !== "ENOENT") throw error; }
+  try { fs.unlinkSync(path.join(path.dirname(filename), "contacts-discovery-diagnostic.json")); }
+  catch (error) { if (error.code !== "ENOENT") throw error; }
 }
 
 class Contacts {
@@ -195,20 +197,82 @@ class Contacts {
   }
 }
 
-function observeNotification(payload, target, contactsFile, discoveryFile, retentionDays, now = Date.now(), isTarget = false) {
-  if (!discoveryState(discoveryFile, now)) return false;
+const diagnosticReasons = new Set(["recorded", "invalid_tag", "tag_conflicts_target",
+  "target_uuid_not_observed", "invalid_title", "storage_error"]);
+function validDiagnostic(value) {
+  return value && typeof value === "object" &&
+    value.discovery_active === true && typeof value.is_target === "boolean" &&
+    ["zero", "one", "multiple", "invalid"].includes(value.tag_candidates) &&
+    typeof value.tag_matches_target === "boolean" &&
+    typeof value.uuid_matches_target === "boolean" && diagnosticReasons.has(value.reason);
+}
+function readDiscoveryDiagnostic(filename, state) {
+  if (!state) return { target: null, non_target: null };
   try {
-    if (!Array.isArray(payload.tagUuids) || payload.tagUuids.length !== 1 ||
-        typeof payload.tagUuids[0] !== "string" || !UUID.test(payload.tagUuids[0])) return true;
-    const matchesTarget = typeof target === "string" && payload.tagUuids[0].toLowerCase() === target.toLowerCase();
-    if (isTarget !== matchesTarget) return true;
-    let title;
-    try { title = name(payload.title); } catch { return true; }
-    const contacts = new Contacts(contactsFile, { busyTimeout: 100 });
-    try { contacts.prune(target, now, retentionDays); contacts.observe(payload.tagUuids[0], title, now); }
-    finally { contacts.close(); }
-  } catch { console.error("Contact discovery is unavailable; no contact was recorded."); }
+    const info = fs.lstatSync(filename);
+    if (!info.isFile() || info.isSymbolicLink() || info.size > 4096) throw new Error("Invalid discovery diagnostic.");
+    const value = JSON.parse(fs.readFileSync(filename, "utf8"));
+    if (value.version !== 1 || value.started !== state.started) return { target: null, non_target: null };
+    const result = {};
+    for (const key of ["target", "non_target"]) {
+      const item = value[key];
+      if (item == null) { result[key] = null; continue; }
+      if (!validDiagnostic(item) || item.is_target !== (key === "target")) throw new Error("Invalid discovery diagnostic.");
+      result[key] = { discovery_active: true, is_target: item.is_target, tag_candidates: item.tag_candidates,
+        tag_matches_target: item.tag_matches_target, uuid_matches_target: item.uuid_matches_target, reason: item.reason };
+    }
+    return result;
+  } catch (error) {
+    if (error.code === "ENOENT") return { target: null, non_target: null };
+    throw new Error("Discovery diagnostic unavailable.");
+  }
+}
+
+function observeNotification(payload, target, contactsFile, discoveryFile, retentionDays, now = Date.now(), isTarget = false,
+                             diagnosticFile = null) {
+  const state = discoveryState(discoveryFile, now);
+  if (!state) return false;
+  const tags = payload.tagUuids;
+  const tagCount = !Array.isArray(tags) ? "invalid" : tags.length === 0 ? "zero" : tags.length === 1 ? "one" : "multiple";
+  const tagMatches = tagCount === "one" && typeof tags[0] === "string" && UUID.test(tags[0]) &&
+    typeof target === "string" && tags[0].toLowerCase() === target.toLowerCase();
+  const uuidMatches = typeof target === "string" && UUID.test(target) && Array.isArray(payload.uuids) &&
+    payload.uuids.some((id) => typeof id === "string" && UUID.test(id) && id.toLowerCase() === target.toLowerCase());
+  let reason;
+  try {
+    let candidate;
+    if (isTarget) {
+      if (!uuidMatches) reason = "target_uuid_not_observed";
+      else candidate = target;
+    } else if (tagCount !== "one" || typeof tags[0] !== "string" || !UUID.test(tags[0])) {
+      reason = "invalid_tag";
+    } else if (tagMatches) {
+      reason = "tag_conflicts_target";
+    } else candidate = tags[0];
+    if (!reason) {
+      let title;
+      try { title = name(payload.title); } catch { reason = "invalid_title"; }
+      if (!reason) {
+        const contacts = new Contacts(contactsFile, { busyTimeout: 100 });
+        try { contacts.prune(target, now, retentionDays); contacts.observe(candidate, title, now); }
+        finally { contacts.close(); }
+        reason = "recorded";
+      }
+    }
+  } catch {
+    reason = "storage_error";
+    console.error("Contact discovery is unavailable; no contact was recorded.");
+  }
+  if (diagnosticFile) {
+    try {
+      const previous = readDiscoveryDiagnostic(diagnosticFile, state);
+      previous[isTarget ? "target" : "non_target"] = { discovery_active: true, is_target: isTarget,
+        tag_candidates: tagCount, tag_matches_target: Boolean(tagMatches),
+        uuid_matches_target: Boolean(uuidMatches), reason };
+      atomicState(diagnosticFile, { version: 1, started: state.started, ...previous });
+    } catch { console.error("Contact discovery diagnostic is unavailable."); }
+  }
   return true;
 }
 
-module.exports = { Contacts, discoveryState, startDiscovery, stopDiscovery, name, observeNotification, targetKey };
+module.exports = { Contacts, discoveryState, startDiscovery, stopDiscovery, name, observeNotification, targetKey, readDiscoveryDiagnostic };
