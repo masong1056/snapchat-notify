@@ -9,6 +9,24 @@ public enum ControlError: LocalizedError {
         case .unavailable(let message), .failed(let message), .timedOut(let message): return message
         }
     }
+    public var diagnosticCode: String {
+        switch self {
+        case .unavailable(let message):
+            switch message {
+            case "Agent file is not a regular file.": return "agent_not_regular"
+            case "Agent ownership manifest is missing; refusing to control the agent.": return "manifest_missing"
+            case "Agent ownership manifest is unreadable or invalid.": return "manifest_invalid"
+            case "Agent is not owned by this checkout.": return "ownership_mismatch"
+            case "Agent file changed; refusing to control it.": return "plist_hash_mismatch"
+            case "Loaded agent does not match the owned agent file; refusing to control it.": return "loaded_path_mismatch"
+            case "Watcher agent arguments do not match this checkout; cannot verify Node.": return "node_arguments_mismatch"
+            case "The Node executable recorded by the watcher agent is unavailable or not executable.": return "node_unavailable"
+            default: return "agent_unavailable"
+            }
+        case .failed: return "command_failed"
+        case .timedOut: return "command_timeout"
+        }
+    }
 }
 
 public protocol CommandRunning {
@@ -96,7 +114,14 @@ public struct LaunchctlClient: AgentClient {
             guard attrs[.type] as? FileAttributeType == .typeRegular else {
                 throw ControlError.unavailable("Agent file is not a regular file.")
             }
-            let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: checkout.appendingPathComponent("helper/data/agents.json")))
+            let manifestPath = checkout.appendingPathComponent("helper/data/agents.json")
+            guard FileManager.default.fileExists(atPath: manifestPath.path) else {
+                throw ControlError.unavailable("Agent ownership manifest is missing; refusing to control the agent.")
+            }
+            guard let manifestData = try? Data(contentsOf: manifestPath),
+                  let manifest = try? JSONDecoder().decode(Manifest.self, from: manifestData) else {
+                throw ControlError.unavailable("Agent ownership manifest is unreadable or invalid.")
+            }
             guard manifest.version == 1, let entry = manifest.items.first(where: { $0.label == agent.rawValue }),
                   entry.file == file.path else { throw ControlError.unavailable("Agent is not owned by this checkout.") }
             let data = try Data(contentsOf: file)
@@ -108,15 +133,19 @@ public struct LaunchctlClient: AgentClient {
     }
     public func installed(_ agent: Agent) throws -> Bool { try ownedData(agent) != nil }
     public func nodePath() throws -> String {
-        guard let data = try ownedData(.watcher),
-              let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+        guard let data = try ownedData(.watcher) else {
+            throw ControlError.unavailable("Watcher agent plist is missing; cannot find its Node executable.")
+        }
+        guard let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
               plist["Label"] as? String == Agent.watcher.rawValue,
               let args = plist["ProgramArguments"] as? [String], args.count >= 7,
               args[0].hasPrefix("/"), args[1] == checkout.appendingPathComponent("helper/agent-runner.js").path,
               args[3] == "capture", args[4] == args[0],
-              args[5] == checkout.appendingPathComponent("helper/cli.js").path, args[6] == "watch",
-              FileManager.default.isExecutableFile(atPath: args[0]) else {
-            throw ControlError.unavailable("The watcher agent's Node executable or arguments could not be verified.")
+              args[5] == checkout.appendingPathComponent("helper/cli.js").path, args[6] == "watch" else {
+            throw ControlError.unavailable("Watcher agent arguments do not match this checkout; cannot verify Node.")
+        }
+        guard FileManager.default.isExecutableFile(atPath: args[0]) else {
+            throw ControlError.unavailable("The Node executable recorded by the watcher agent is unavailable or not executable.")
         }
         return args[0]
     }

@@ -73,6 +73,12 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error { Text(error).foregroundStyle(.red) }
             if let message = model.operationMessage { Text(message).foregroundStyle(.secondary) }
+            if let diagnostic = model.settingsDiagnostic {
+                Button("Copy diagnostic details") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(diagnostic, forType: .string)
+                }
+            }
             if let document, draft != nil {
                 Form {
                     SettingsFields(draft: Binding(get: { draft! }, set: { draft = $0 }))

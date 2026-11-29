@@ -15,6 +15,7 @@ final class AppModel: ObservableObject {
     @Published var busy = false
     @Published var operationMessage: String?
     @Published var installationMessage: String?
+    @Published var settingsDiagnostic: String?
     let fixtureMode: Bool
     private let fixtureState: String
     private var refreshing = false
@@ -184,25 +185,66 @@ final class AppModel: ObservableObject {
         guard !fixtureMode else { operationMessage = "Saving is disabled in fixture mode."; return false }
         busy = true
         operationMessage = nil
-        let outcome: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+        settingsDiagnostic = nil
+        let (outcome, diagnostic): (Result<Void, Error>, String?) = await Task.detached(priority: .userInitiated) {
+            var stage = "ownership"
+            var node = "Unavailable"
+            var pathMatch = "Not checked"
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            func safePath(_ path: String) -> String {
+                var value = path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
+                value = value.replacingOccurrences(of: #"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"#,
+                                                    with: "[redacted]", options: .regularExpression)
+                return String(String.UnicodeScalarView(value.unicodeScalars.filter {
+                    !CharacterSet.controlCharacters.contains($0)
+                }).prefix(512))
+            }
+            let plist = safePath(home + "/Library/LaunchAgents/\(Agent.watcher.rawValue).plist")
             do {
                 let client = LaunchctlClient(checkout: checkout)
-                guard try client.installed(.watcher), try client.loaded(.watcher) else {
-                    throw ControlError.unavailable("Watcher agent is not running. Start monitoring before applying settings.")
+                guard try client.installed(.watcher) else {
+                    throw ControlError.unavailable("Watcher agent is not installed for this checkout.")
                 }
-                let node = try client.nodePath()
+                stage = "launchctl_path"
+                pathMatch = "Failed, unavailable, or not loaded"
+                guard try client.loaded(.watcher) else { throw ControlError.unavailable("Watcher agent is not loaded. Start monitoring before applying settings.") }
+                pathMatch = "Matched"
+                stage = "node_path"
+                let executable = try client.nodePath()
+                node = safePath(URL(fileURLWithPath: executable).resolvingSymlinksInPath().path)
+                stage = "candidate"
                 try SettingsStore(checkout: checkout).apply(document: document, draft: draft,
-                    validateBackend: { try BackendValidator().validate(node: node, checkout: checkout, candidate: $0) },
+                    validateBackend: {
+                        stage = "validation"
+                        return try BackendValidator().validate(node: executable, checkout: checkout, candidate: $0)
+                    },
                     restart: {
+                        stage = "restart"
                         let previous = WatcherSnapshot(checkout: checkout)
                         let started = Date()
                         try AgentController(client: client, verifyWatcher: {
                             try WatcherSnapshot.waitForRestart(checkout: checkout, previous: previous, started: started)
                         }).restartWatcher()
                     })
-                return .success(())
-            } catch { return .failure(error) }
+                return (.success(()), nil)
+            } catch {
+                let failure = error as? ValidationFailure
+                let code = failure?.code ?? (error as? ControlError)?.diagnosticCode ?? stage
+                let report = """
+                Settings diagnostic
+                Reason code: \(code)
+                Watcher plist: \(plist)
+                Loaded plist path match: \(pathMatch)
+                Resolved Node: \(node)
+                Node exit code: \(failure?.exitCode.map(String.init) ?? "Unavailable")
+                stdout: \(failure?.stdoutSummary ?? "Unavailable")
+                stderr: \(failure?.stderrSummary ?? "Unavailable")
+                Output contents are withheld to protect private data.
+                """
+                return (.failure(error), report)
+            }
         }.value
+        settingsDiagnostic = diagnostic
         busy = false
         await refresh()
         switch outcome {
@@ -410,6 +452,13 @@ struct DiagnosticsView: View {
                 Text("Refreshed: \(dateText(model.refreshedAt))")
                 ForEach(model.status?.diagnostics ?? [], id: \.self) { Text($0).foregroundStyle(.orange) }
                 if let error = model.historyError { Text(error).foregroundStyle(.red) }
+                if let diagnostic = model.settingsDiagnostic {
+                    Text(diagnostic).textSelection(.enabled)
+                    Button("Copy diagnostic details") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(diagnostic, forType: .string)
+                    }
+                }
                 if !model.fixtureMode { Button("Choose another checkout…") { model.chooseCheckout() } }
                 Text("Actions only control the existing LaunchAgents.").foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)

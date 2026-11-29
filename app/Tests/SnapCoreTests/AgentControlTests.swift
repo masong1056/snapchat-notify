@@ -99,10 +99,36 @@ final class AgentControlTests: XCTestCase {
         runner.output = "path = \(dir.appendingPathComponent("\(Agent.watcher.rawValue).plist").path)\n"
         XCTAssertTrue(try client.loaded(.watcher))
         runner.output = "path = /somebody-else.plist\n"
-        XCTAssertThrowsError(try client.loaded(.watcher))
+        XCTAssertThrowsError(try client.loaded(.watcher)) { error in
+            XCTAssertEqual((error as? ControlError)?.diagnosticCode, "loaded_path_mismatch")
+        }
+        let manifestPath = checkout.appendingPathComponent("helper/data/agents.json")
+        let originalManifest = try Data(contentsOf: manifestPath)
+        try FileManager.default.removeItem(at: manifestPath)
+        XCTAssertThrowsError(try client.nodePath()) { error in
+            XCTAssertTrue(error.localizedDescription.contains("manifest is missing"))
+            XCTAssertEqual((error as? ControlError)?.diagnosticCode, "manifest_missing")
+        }
+        try originalManifest.write(to: manifestPath)
+        let link = root.appendingPathComponent("node-link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: URL(fileURLWithPath: "/usr/bin/true"))
+        let watcherFile = dir.appendingPathComponent("\(Agent.watcher.rawValue).plist")
+        let data = try Data(contentsOf: watcherFile)
+        var watcher = try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+        var arguments = try XCTUnwrap(watcher["ProgramArguments"] as? [String])
+        arguments[0] = link.path
+        arguments[4] = link.path
+        watcher["ProgramArguments"] = arguments
+        let linkedPlist = try PropertyListSerialization.data(fromPropertyList: watcher, format: .xml, options: 0)
+        try linkedPlist.write(to: watcherFile)
+        entries[1]["hash"] = SHA256.hash(data: linkedPlist).map { String(format: "%02x", $0) }.joined()
+        try JSONSerialization.data(withJSONObject: ["version": 1, "items": entries]).write(to: manifestPath)
+        XCTAssertEqual(try client.nodePath(), link.path)
         let count = runner.calls.count
-        try Data("tampered".utf8).write(to: dir.appendingPathComponent("\(Agent.watcher.rawValue).plist"))
-        XCTAssertThrowsError(try client.kickstart(.watcher))
+        try Data("tampered".utf8).write(to: watcherFile)
+        XCTAssertThrowsError(try client.kickstart(.watcher)) { error in
+            XCTAssertEqual((error as? ControlError)?.diagnosticCode, "plist_hash_mismatch")
+        }
         XCTAssertEqual(runner.calls.count, count)
     }
 }

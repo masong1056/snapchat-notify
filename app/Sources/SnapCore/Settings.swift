@@ -262,7 +262,7 @@ public struct SettingsStore {
         guard try Data(contentsOf: config) == document.original else { throw SettingsError.conflict }
         let temporary = try writeTemporary(candidate, directory: config.deletingLastPathComponent(), mode: mode_t(permissions.intValue & 0o777))
         defer { try? FileManager.default.removeItem(at: temporary) }
-        guard (try? validateBackend(temporary)) == true else { throw SettingsError.validation }
+        guard try validateBackend(temporary) else { throw SettingsError.validation }
         guard try Data(contentsOf: temporary) == candidate else { throw SettingsError.validation }
         guard try Data(contentsOf: config) == document.original else { throw SettingsError.conflict }
         let saved = try writeTemporary(document.original, directory: backup.deletingLastPathComponent(), mode: 0o600)

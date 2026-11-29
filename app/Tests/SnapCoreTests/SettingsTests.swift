@@ -13,7 +13,9 @@ final class SettingsTests: XCTestCase {
         try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111"}"#.utf8).write(to: store.config)
         XCTAssertTrue(try BackendValidator().validate(node: node, checkout: checkout, candidate: store.config))
         try Data(#"{"targetUuid":"invalid"}"#.utf8).write(to: store.config)
-        XCTAssertFalse(try BackendValidator().validate(node: node, checkout: checkout, candidate: store.config))
+        XCTAssertThrowsError(try BackendValidator().validate(node: node, checkout: checkout, candidate: store.config)) { error in
+            XCTAssertEqual((error as? ValidationFailure)?.code, "rejected")
+        }
     }
 
     func testSharedValidationVectors() throws {
@@ -97,6 +99,11 @@ final class SettingsTests: XCTestCase {
         XCTAssertThrowsError(try store.apply(document: doc, draft: draft, validateBackend: { _ in false }, restart: {}))
         XCTAssertEqual(try Data(contentsOf: store.config), doc.original)
         XCTAssertFalse(FileManager.default.fileExists(atPath: store.backup.path))
+        XCTAssertThrowsError(try store.apply(document: doc, draft: draft, validateBackend: { _ in
+            throw ValidationRunnerError.timeout
+        }, restart: { XCTFail("Must not restart") })) { error in
+            guard case ValidationRunnerError.timeout = error else { return XCTFail("Original error was discarded") }
+        }
         var restarts = 0
         XCTAssertThrowsError(try store.apply(document: doc, draft: draft, validateBackend: { _ in true }, restart: {
             restarts += 1
