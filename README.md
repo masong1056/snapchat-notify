@@ -1,5 +1,31 @@
 # snapchat-notify
 
+## Native app (Stage 1)
+
+The macOS 15+ app is a **read-only interface** to the existing checkout and its two LaunchAgents. It does not start, stop, or configure them; closing the app leaves monitoring running. It reads state and history directly, without Node, so it can still show available information when the watcher is down. Select the existing checkout on first launch; nothing is copied or migrated. The chat-list extension is optional and is not needed by the app.
+
+**Air — build** from the repository root with Xcode installed:
+
+```sh
+sh app/build-app.sh
+```
+
+This builds an arm64/x86_64 app, ad-hoc signs it, verifies it, and creates `app/build/Snapchat Notify.zip`. AirDrop the ZIP to the Pro.
+
+**Pro — install:** double-click the ZIP in Downloads, then move `Snapchat Notify.app` to Applications. The app is ad-hoc signed, not notarized; a free Apple Developer account is sufficient and no account or certificate is needed for this build. If macOS blocks first launch, use Finder's right-click **Open**, and follow the macOS confirmation if offered. If needed, inspect the downloaded app and remove its quarantine attribute only after trusting the transferred build:
+
+```sh
+xattr -dr com.apple.quarantine "/Applications/Snapchat Notify.app"
+```
+
+Open the app and choose the existing repository folder (the one containing `helper/cli.js`). Use the existing LaunchAgents and configuration; the app never changes them. Its menu-bar item opens the dashboard; quit the app without stopping the watcher.
+
+The app reports PID liveness, heartbeat, the loopback debugging endpoint and loaded-agent state independently. PID identity and restart policy are not verified; a hooked page does not establish sign-in, and **notification delivery is never verified**. A healthy overall state means recent checks, not guaranteed detection. History's processed state is unknown because the backend does not record it; the latest 500 events and 100 health records are displayed. The app displays no names, message content or target UUID. It reads the existing SQLite database in read-only mode; SQLite may need its existing WAL/shared-memory files.
+
+LaunchAgents require a logged-in GUI session; no monitoring occurs before login, while the machine sleeps, or while the watcher is stopped. FileVault may prevent reaching login until unlocked; a locked screen after login is different. No alerts can run during shutdown or sleep, and sleep-gap start times are approximate. A hooked `/web` page may still be signed out. UUID candidate semantics and delivery are not proven, and group chats are excluded. Settings and process controls are not part of Stage 1.
+
+For development-only simulated data, create a **new** absolute fixture directory using `node app/create-fixture.js /absolute/new/path healthy` (Node 22.13+), and launch the app with `--fixture /absolute/new/path`. Fixture mode labels itself as simulated and never probes real agents or Chrome. `degraded` and `down` fixtures can be generated instead of `healthy`; do not point fixture mode at real data. The fixture accepts `--fixture-state down` to simulate an unreachable debug endpoint.
+
 ## Quick start on the Pro
 
 The notification watcher is the primary tool; the older chat-list extension is **optional and not required**. The watcher is experimental and can miss or misidentify activity. Group conversations are out of scope. See [feasibility](docs/FEASIBILITY.md).

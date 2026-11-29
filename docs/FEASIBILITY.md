@@ -38,6 +38,12 @@ The Shortcut previously timed out while it worked manually; closing the helper's
 
 **Untested:** A long soak test was skipped. Candidate UUID semantics and identity accuracy beyond the two tested contacts remain uncertain. Other Spaces, background tabs, extended display sleep, machine sleep/wake, login expiry, the new LaunchAgents and gap alerts remain untested. Other accounts, notifications, and service-worker routes may behave differently. The developer has not run the helper against Snapchat or loaded its LaunchAgents.
 
+## Native app, Stage 1
+
+The app is a separate read-only observer of the same state files, SQLite history, LaunchAgent loading, and loopback debug endpoint. It never supervises or controls either process. A recent heartbeat and responsive endpoint do not verify delivery, and the backend cannot detect every signed-out page. PID liveness is not process identity; loaded agents do not prove their restart policy. The app reports these limits rather than treating them as proof. History queries are read-only and use the existing database; errors are surfaced in the interface.
+
+Fixture-based checks and universal-binary inspection do not establish live behavior on the Intel Pro. Real agent status, actual SQLite WAL access, macOS 15 first launch, app responsiveness over a long run, and app behavior across sleep remain to be tested there. The monitor itself cannot alert when the machine or watcher is stopped, and sleep-gap start times are approximate.
+
 The helper records invocation attempts from hooks and reports which hook observed each attempt. A call may fail or never produce a visible OS notification; a notification may bypass these hooks or occur before attachment. A short-lived service worker may finish before discovery/attachment. Hooks could be overwritten by the site and may be incompatible with future Chrome or Snapchat versions. The same logical notification might be observed more than once at different hook points; per-record nonces are not deduplication across hooks.
 
 Target matching checks UUID-shaped values in notification tag/data before optionally comparing the configured title in memory; neither UUID semantics nor title uniqueness is established. A false `is_target` can mean **unconfirmed**, not confidently another contact. Normal logs contain no title/body/name; `--discovery` stores only a limited allowlist of option keys, their types and lengths. Explicit `--raw` stores title/body separately until purged; raw values may contain previews or names.
