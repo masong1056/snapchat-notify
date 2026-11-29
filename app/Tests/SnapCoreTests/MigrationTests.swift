@@ -216,6 +216,22 @@ final class MigrationTests: XCTestCase {
         XCTAssertEqual(try migration.journal()?.state, "rolled_back")
         XCTAssertEqual(f.runner.loaded.count, 2)
     }
+    func testMissingManagedWatcherLockAndHeartbeatCannotCompleteMigration() throws {
+        let f = try fixture()
+        let migration = service(f, started: { root, previous, started in
+            if root.path != f.source.path {
+                try WatcherSnapshot.waitForRestart(checkout: root, previous: previous, started: started, timeout: 0,
+                                                   pidCheck: { _ in .available })
+            }
+        })
+        XCTAssertThrowsError(try migration.migrate(source: f.source, bundled: f.bundle))
+        XCTAssertEqual(try migration.journal()?.state, "rolled_back")
+        for agent in Agent.allCases {
+            XCTAssertEqual(try Data(contentsOf: f.home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist")),
+                           f.oldPlists[agent])
+        }
+        XCTAssertEqual(f.runner.loaded.count, 2)
+    }
     func testCopyFailureAfterStopRollsBack() throws {
         let f = try fixture()
         var firstStop = true
