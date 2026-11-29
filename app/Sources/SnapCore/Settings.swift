@@ -1,0 +1,288 @@
+import Foundation
+import CoreFoundation
+import Darwin
+
+public struct SettingsDraft: Equatable {
+    public var triggerEnabled: Bool
+    public var triggerDryRun: Bool
+    public var eventTypes: [String]
+    public var shortcut: String
+    public var script: String
+    public var triggerCooldown: String
+    public var triggerTimeout: String
+    public var gap: String
+    public var alertsEnabled: Bool
+    public var alertsDryRun: Bool
+    public var alertsCooldown: String
+    public var alertsTimeout: String
+    public var newTarget: String?
+}
+
+public struct SettingChange {
+    public let field: String
+    public let oldValue: String
+    public let newValue: String
+}
+
+public enum SettingsError: LocalizedError {
+    case invalid(String), conflict, validation, applyFailed(String), rollbackFailed(String)
+    public var errorDescription: String? {
+        switch self {
+        case .invalid(let message), .applyFailed(let message), .rollbackFailed(let message): return message
+        case .conflict: return "Configuration changed externally. Reload it and review your changes again."
+        case .validation: return "Backend validation failed or could not run. No configuration was applied."
+        }
+    }
+}
+
+private func dictionary(_ value: Any?) throws -> [String: Any] {
+    guard let value else { return [:] }
+    guard let value = value as? [String: Any] else { throw SettingsError.invalid("Configuration section is invalid.") }
+    return value
+}
+private func boolValue(_ value: Any?, _ fallback: Bool) throws -> Bool {
+    guard let value else { return fallback }
+    guard let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() else {
+        throw SettingsError.invalid("A configuration boolean is invalid.")
+    }
+    return number.boolValue
+}
+private func integerString(_ value: Any?, _ fallback: Int) throws -> String {
+    guard let value else { return String(fallback) }
+    guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+          number.doubleValue.rounded() == number.doubleValue else { throw SettingsError.invalid("A configuration number is invalid.") }
+    return number.stringValue
+}
+private func textValue(_ value: Any?, _ fallback: String = "") throws -> String {
+    guard let value else { return fallback }
+    guard let text = value as? String else { throw SettingsError.invalid("A configuration text field is invalid.") }
+    return text
+}
+private let eventOptions = ["chat", "snap", "calling", "missed_call", "typing", "unrecognized"]
+
+public struct ConfigDocument {
+    public let original: Data
+    public let initial: SettingsDraft
+    private let root: [String: Any]
+
+    public init(data: Data) throws {
+        guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw SettingsError.invalid("Configuration must be a JSON object.")
+        }
+        let trigger = try dictionary(json["trigger"])
+        let monitor = try dictionary(json["monitor"])
+        let alerts = try dictionary(monitor["alerts"])
+        let types: [String]
+        if let input = trigger["eventTypes"] {
+            guard let array = input as? [String] else { throw SettingsError.invalid("Trigger event types are invalid.") }
+            types = array
+        } else { types = ["chat", "snap", "calling", "missed_call"] }
+        self.root = json
+        self.original = data
+        self.initial = SettingsDraft(
+            triggerEnabled: try boolValue(trigger["enabled"], false),
+            triggerDryRun: try boolValue(trigger["dryRun"], true),
+            eventTypes: types, shortcut: try textValue(trigger["shortcut"]), script: try textValue(trigger["script"]),
+            triggerCooldown: try integerString(trigger["cooldownSeconds"], 30),
+            triggerTimeout: try integerString(trigger["timeoutSeconds"], 30),
+            gap: try integerString(monitor["gapSeconds"], 120),
+            alertsEnabled: try boolValue(alerts["enabled"], false), alertsDryRun: try boolValue(alerts["dryRun"], true),
+            alertsCooldown: try integerString(alerts["cooldownSeconds"], 300),
+            alertsTimeout: try integerString(alerts["timeoutSeconds"], 10), newTarget: nil)
+    }
+
+    public func validate(_ draft: SettingsDraft) throws {
+        func number(_ string: String, _ range: ClosedRange<Int>, _ label: String) throws {
+            guard let value = Int(string), String(value) == string, range.contains(value) else {
+                throw SettingsError.invalid("\(label) must be a whole number from \(range.lowerBound) to \(range.upperBound).")
+            }
+        }
+        try number(draft.triggerCooldown, 0...86400, "Trigger cooldown")
+        try number(draft.triggerTimeout, 1...3600, "Trigger timeout")
+        try number(draft.gap, 1...86400, "Gap threshold")
+        try number(draft.alertsCooldown, 0...86400, "Alert cooldown")
+        try number(draft.alertsTimeout, 1...3600, "Alert timeout")
+        guard Set(draft.eventTypes).count == draft.eventTypes.count,
+              draft.eventTypes.allSatisfy({ eventOptions.contains($0) }) else {
+            throw SettingsError.invalid("Trigger event types are invalid.")
+        }
+        for (text, max) in [(draft.shortcut, 256), (draft.script, 4096)] {
+            guard text.utf16.count <= max, !text.contains(where: { $0 == "\0" || $0 == "\n" || $0 == "\r" }) else {
+                throw SettingsError.invalid("Shortcut or script contains invalid text.")
+            }
+        }
+        let script = draft.script.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard script.isEmpty || script.hasPrefix("/") else { throw SettingsError.invalid("Script path must be absolute.") }
+        if let target = draft.newTarget {
+            guard target.range(of: #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"#,
+                               options: .regularExpression) != nil else { throw SettingsError.invalid("Target must be a UUID.") }
+        }
+        func allowed(_ object: [String: Any], _ keys: [String]) throws {
+            guard Set(object.keys).isSubset(of: Set(keys)) else {
+                throw SettingsError.invalid("Configuration contains an unsupported field. It was preserved; update the backend before saving.")
+            }
+        }
+        try allowed(root, ["targetUuid", "targetName", "confirmedTargetUuid", "history", "trigger", "monitor"])
+        let history = try dictionary(root["history"])
+        let trigger = try dictionary(root["trigger"])
+        let monitor = try dictionary(root["monitor"])
+        let alerts = try dictionary(monitor["alerts"])
+        try allowed(history, ["targetOnly", "eventTypes", "retentionDays", "jsonlAll"])
+        try allowed(trigger, ["enabled", "dryRun", "eventTypes", "cooldownSeconds", "timeoutSeconds", "shortcut", "script"])
+        try allowed(monitor, ["gapSeconds", "alerts"])
+        try allowed(alerts, ["enabled", "dryRun", "cooldownSeconds", "timeoutSeconds"])
+        _ = try boolValue(history["targetOnly"], true)
+        _ = try boolValue(history["jsonlAll"], true)
+        try number(try integerString(history["retentionDays"], 30), 1...3650, "Retention")
+        if let value = history["eventTypes"] {
+            guard let values = value as? [String], Set(values).count == values.count,
+                  values.allSatisfy({ eventOptions.contains($0) }) else { throw SettingsError.invalid("History event types are invalid.") }
+        }
+        let target = try textValue(root["targetUuid"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let confirmed = try textValue(root["confirmedTargetUuid"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = try textValue(root["targetName"]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let uuidPattern = #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"#
+        func validUUID(_ value: String) -> Bool { value.range(of: uuidPattern, options: .regularExpression) != nil }
+        let selected = draft.newTarget ?? target
+        let selectedConfirmed = draft.newTarget ?? confirmed
+        guard name.utf16.count <= 256, !name.contains(where: { $0 == "\0" || $0 == "\n" || $0 == "\r" }),
+              (selected.isEmpty || validUUID(selected)), !selected.isEmpty || !name.isEmpty,
+              selectedConfirmed.isEmpty || validUUID(selectedConfirmed) else {
+            throw SettingsError.invalid("Configured target is invalid.")
+        }
+        if draft.triggerEnabled {
+            guard !selected.isEmpty, selected.lowercased() == selectedConfirmed.lowercased(),
+                  !draft.shortcut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !script.isEmpty else {
+                throw SettingsError.invalid("Enabled triggers require a confirmed target and a Shortcut or script.")
+            }
+        }
+    }
+
+    public func changes(_ draft: SettingsDraft) -> [SettingChange] {
+        var result: [SettingChange] = []
+        func add<T: Equatable>(_ name: String, _ old: T, _ new: T, _ display: (T) -> String) {
+            if old != new { result.append(SettingChange(field: name, oldValue: display(old), newValue: display(new))) }
+        }
+        let flag: (Bool) -> String = { $0 ? "On" : "Off" }
+        let text: (String) -> String = { $0.isEmpty ? "(empty)" : $0 }
+        add("Trigger enabled", initial.triggerEnabled, draft.triggerEnabled, flag)
+        add("Trigger dry run", initial.triggerDryRun, draft.triggerDryRun, flag)
+        add("Trigger event types", initial.eventTypes, draft.eventTypes, { $0.joined(separator: ", ") })
+        add("Shortcut", initial.shortcut, draft.shortcut, text)
+        add("Script", initial.script, draft.script, text)
+        add("Trigger cooldown", initial.triggerCooldown, draft.triggerCooldown, text)
+        add("Trigger timeout", initial.triggerTimeout, draft.triggerTimeout, text)
+        add("Gap threshold", initial.gap, draft.gap, text)
+        add("Alerts enabled", initial.alertsEnabled, draft.alertsEnabled, flag)
+        add("Alerts dry run", initial.alertsDryRun, draft.alertsDryRun, flag)
+        add("Alerts cooldown", initial.alertsCooldown, draft.alertsCooldown, text)
+        add("Alerts timeout", initial.alertsTimeout, draft.alertsTimeout, text)
+        if draft.newTarget != nil { result.append(SettingChange(field: "Target", oldValue: "Hidden", newValue: "Changed (hidden)")) }
+        return result
+    }
+
+    public func encoded(_ draft: SettingsDraft) throws -> Data {
+        try validate(draft)
+        var updated = root
+        var trigger = try dictionary(root["trigger"])
+        var monitor = try dictionary(root["monitor"])
+        var alerts = try dictionary(monitor["alerts"])
+        func set<T: Equatable>(_ key: String, _ old: T, _ new: T, in dict: inout [String: Any], value: Any) {
+            if old != new { dict[key] = value }
+        }
+        set("enabled", initial.triggerEnabled, draft.triggerEnabled, in: &trigger, value: draft.triggerEnabled)
+        set("dryRun", initial.triggerDryRun, draft.triggerDryRun, in: &trigger, value: draft.triggerDryRun)
+        set("eventTypes", initial.eventTypes, draft.eventTypes, in: &trigger, value: draft.eventTypes)
+        set("shortcut", initial.shortcut, draft.shortcut, in: &trigger, value: draft.shortcut)
+        set("script", initial.script, draft.script, in: &trigger, value: draft.script)
+        set("cooldownSeconds", initial.triggerCooldown, draft.triggerCooldown, in: &trigger, value: Int(draft.triggerCooldown)!)
+        set("timeoutSeconds", initial.triggerTimeout, draft.triggerTimeout, in: &trigger, value: Int(draft.triggerTimeout)!)
+        set("gapSeconds", initial.gap, draft.gap, in: &monitor, value: Int(draft.gap)!)
+        set("enabled", initial.alertsEnabled, draft.alertsEnabled, in: &alerts, value: draft.alertsEnabled)
+        set("dryRun", initial.alertsDryRun, draft.alertsDryRun, in: &alerts, value: draft.alertsDryRun)
+        set("cooldownSeconds", initial.alertsCooldown, draft.alertsCooldown, in: &alerts, value: Int(draft.alertsCooldown)!)
+        set("timeoutSeconds", initial.alertsTimeout, draft.alertsTimeout, in: &alerts, value: Int(draft.alertsTimeout)!)
+        if initial.triggerEnabled != draft.triggerEnabled || initial.triggerDryRun != draft.triggerDryRun ||
+            initial.eventTypes != draft.eventTypes || initial.shortcut != draft.shortcut || initial.script != draft.script ||
+            initial.triggerCooldown != draft.triggerCooldown || initial.triggerTimeout != draft.triggerTimeout { updated["trigger"] = trigger }
+        if initial.alertsEnabled != draft.alertsEnabled || initial.alertsDryRun != draft.alertsDryRun ||
+            initial.alertsCooldown != draft.alertsCooldown || initial.alertsTimeout != draft.alertsTimeout { monitor["alerts"] = alerts }
+        if initial.gap != draft.gap || monitor["alerts"] != nil && (
+            initial.alertsEnabled != draft.alertsEnabled || initial.alertsDryRun != draft.alertsDryRun ||
+            initial.alertsCooldown != draft.alertsCooldown || initial.alertsTimeout != draft.alertsTimeout) { updated["monitor"] = monitor }
+        if let target = draft.newTarget { updated["targetUuid"] = target.lowercased(); updated["confirmedTargetUuid"] = target.lowercased() }
+        return try JSONSerialization.data(withJSONObject: updated, options: [.prettyPrinted, .sortedKeys]) + Data("\n".utf8)
+    }
+}
+
+public struct SettingsStore {
+    public let config: URL
+    public let backup: URL
+    public init(checkout: URL) {
+        config = checkout.appendingPathComponent("helper/config.json")
+        backup = checkout.appendingPathComponent("helper/data/config.json.bak")
+    }
+    public func load() throws -> ConfigDocument { try ConfigDocument(data: Data(contentsOf: config)) }
+
+    private func writeTemporary(_ data: Data, directory: URL, mode: mode_t) throws -> URL {
+        let url = directory.appendingPathComponent(".config-\(UUID().uuidString).tmp")
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode)
+        guard fd >= 0 else { throw SettingsError.invalid("Cannot create a private temporary configuration file.") }
+        do {
+            guard fchmod(fd, mode) == 0 else { throw SettingsError.invalid("Cannot preserve configuration permissions.") }
+            try data.withUnsafeBytes { bytes in
+                var offset = 0
+                while offset < bytes.count {
+                    let written = Darwin.write(fd, bytes.baseAddress!.advanced(by: offset), bytes.count - offset)
+                    guard written > 0 else { throw SettingsError.invalid("Cannot write temporary configuration.") }
+                    offset += written
+                }
+            }
+            guard fsync(fd) == 0 else { throw SettingsError.invalid("Cannot flush temporary configuration.") }
+            close(fd)
+            return url
+        } catch { close(fd); unlink(url.path); throw error }
+    }
+
+    private func replace(_ source: URL, _ destination: URL) throws {
+        guard rename(source.path, destination.path) == 0 else {
+            throw SettingsError.invalid("Cannot atomically replace configuration.")
+        }
+    }
+
+    public func apply(document: ConfigDocument, draft: SettingsDraft,
+                      validateBackend: (URL) throws -> Bool, restart: () throws -> Void) throws {
+        guard !document.changes(draft).isEmpty else { return }
+        let candidate = try document.encoded(draft)
+        let attrs = try FileManager.default.attributesOfItem(atPath: config.path)
+        guard attrs[.type] as? FileAttributeType == .typeRegular,
+              let permissions = attrs[.posixPermissions] as? NSNumber else {
+            throw SettingsError.invalid("Configuration must be a regular file.")
+        }
+        guard try Data(contentsOf: config) == document.original else { throw SettingsError.conflict }
+        let temporary = try writeTemporary(candidate, directory: config.deletingLastPathComponent(), mode: mode_t(permissions.intValue & 0o777))
+        defer { try? FileManager.default.removeItem(at: temporary) }
+        guard (try? validateBackend(temporary)) == true else { throw SettingsError.validation }
+        guard try Data(contentsOf: temporary) == candidate else { throw SettingsError.validation }
+        guard try Data(contentsOf: config) == document.original else { throw SettingsError.conflict }
+        let saved = try writeTemporary(document.original, directory: backup.deletingLastPathComponent(), mode: 0o600)
+        defer { try? FileManager.default.removeItem(at: saved) }
+        try replace(saved, backup)
+        guard try Data(contentsOf: config) == document.original else { throw SettingsError.conflict }
+        try replace(temporary, config)
+        do { try restart() }
+        catch {
+            do {
+                guard try Data(contentsOf: config) == candidate else {
+                    throw SettingsError.rollbackFailed("Watcher failed to restart; configuration changed externally, so automatic rollback was refused. The backup remains available.")
+                }
+                let rollback = try writeTemporary(document.original, directory: config.deletingLastPathComponent(), mode: mode_t(permissions.intValue & 0o777))
+                defer { try? FileManager.default.removeItem(at: rollback) }
+                try replace(rollback, config)
+                try restart()
+            } catch let failure as SettingsError { throw SettingsError.rollbackFailed("Watcher restart failed. \(failure.localizedDescription)") }
+            catch { throw SettingsError.rollbackFailed("Previous configuration was restored, but the watcher did not restart. Check the agents manually.") }
+            throw SettingsError.applyFailed("Watcher restart failed. Previous configuration was restored and the watcher was restarted.")
+        }
+    }
+}

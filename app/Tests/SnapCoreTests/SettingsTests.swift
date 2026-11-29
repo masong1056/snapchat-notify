@@ -1,0 +1,162 @@
+import XCTest
+@testable import SnapCore
+
+final class SettingsTests: XCTestCase {
+    func testRealBackendValidatorOnTemporaryCandidates() throws {
+        let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":")
+        guard let node = paths.map({ "\($0)/node" }).first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            throw XCTSkip("Node is not available on PATH")
+        }
+        let checkout = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let (_, store) = try fixture()
+        try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111"}"#.utf8).write(to: store.config)
+        XCTAssertTrue(try BackendValidator().validate(node: node, checkout: checkout, candidate: store.config))
+        try Data(#"{"targetUuid":"invalid"}"#.utf8).write(to: store.config)
+        XCTAssertFalse(try BackendValidator().validate(node: node, checkout: checkout, candidate: store.config))
+    }
+
+    func testSharedValidationVectors() throws {
+        let file = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("helper/tests/config-vectors.json")
+        let vectors = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [[String: Any]])
+        for vector in vectors {
+            let name = try XCTUnwrap(vector["name"] as? String)
+            let expected = try XCTUnwrap(vector["valid"] as? Bool)
+            let input = try JSONSerialization.data(withJSONObject: XCTUnwrap(vector["config"]))
+            let valid: Bool
+            do { let doc = try ConfigDocument(data: input); try doc.validate(doc.initial); valid = true } catch { valid = false }
+            XCTAssertEqual(valid, expected, name)
+        }
+    }
+
+    func fixture() throws -> (URL, SettingsStore) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("snap-settings-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root.appendingPathComponent("helper/data"), withIntermediateDirectories: true)
+        try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111","custom":{"keep":"value"},"trigger":{"cooldownSeconds":42},"history":{"retentionDays":17}}"#.utf8)
+            .write(to: root.appendingPathComponent("helper/config.json"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: root.appendingPathComponent("helper/config.json").path)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return (root, SettingsStore(checkout: root))
+    }
+
+    func testRoundTripPreservesUnknownAndReportsOnlyEditedFields() throws {
+        let (root, store) = try fixture()
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: store.config)) as? [String: Any])
+        object.removeValue(forKey: "custom")
+        try JSONSerialization.data(withJSONObject: object).write(to: store.config)
+        let doc = try store.load()
+        var draft = doc.initial
+        draft.triggerCooldown = "18"
+        draft.newTarget = "22222222-2222-4222-8222-222222222222"
+        let changes = doc.changes(draft)
+        XCTAssertEqual(changes.map(\.field), ["Trigger cooldown", "Target"])
+        XCTAssertFalse(String(describing: changes).contains("22222222"))
+        let output = try XCTUnwrap(JSONSerialization.jsonObject(with: doc.encoded(draft)) as? [String: Any])
+        XCTAssertEqual((output["history"] as? [String: Any])?["retentionDays"] as? Int, 17)
+        XCTAssertEqual(output["confirmedTargetUuid"] as? String, draft.newTarget)
+        XCTAssertEqual((output["trigger"] as? [String: Any])?["cooldownSeconds"] as? Int, 18)
+        XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("helper/config.json")), doc.original)
+    }
+
+    func testUnknownKeysAreNotDroppedButBackendRejectsSave() throws {
+        let (_, store) = try fixture()
+        let doc = try store.load()
+        var draft = doc.initial
+        draft.gap = "55"
+        XCTAssertThrowsError(try doc.encoded(draft))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.backup.path))
+    }
+
+    func testAtomicApplyAndBackupAndExternalEdits() throws {
+        let (_, store) = try fixture()
+        try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111"}"#.utf8).write(to: store.config)
+        let doc = try store.load()
+        var draft = doc.initial
+        draft.gap = "55"
+        var restarted = 0
+        try store.apply(document: doc, draft: draft, validateBackend: { url in
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+            return true
+        }, restart: { restarted += 1 })
+        XCTAssertEqual(restarted, 1)
+        XCTAssertEqual(try Data(contentsOf: store.backup), doc.original)
+        let new = try store.load()
+        XCTAssertEqual(new.initial.gap, "55")
+        let permissions = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: store.config.path)[.posixPermissions] as? NSNumber)
+        XCTAssertEqual(permissions.intValue & 0o777, 0o600)
+        XCTAssertThrowsError(try store.apply(document: doc, draft: draft, validateBackend: { _ in true }, restart: {}))
+    }
+
+    func testBackendRejectionAndRestartFailureRollback() throws {
+        let (_, store) = try fixture()
+        try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111"}"#.utf8).write(to: store.config)
+        let doc = try store.load()
+        var draft = doc.initial
+        draft.gap = "55"
+        XCTAssertThrowsError(try store.apply(document: doc, draft: draft, validateBackend: { _ in false }, restart: {}))
+        XCTAssertEqual(try Data(contentsOf: store.config), doc.original)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.backup.path))
+        var restarts = 0
+        XCTAssertThrowsError(try store.apply(document: doc, draft: draft, validateBackend: { _ in true }, restart: {
+            restarts += 1
+            if restarts == 1 { throw ControlError.failed("fail") }
+        }))
+        XCTAssertEqual(restarts, 2)
+        XCTAssertEqual(try Data(contentsOf: store.config), doc.original)
+        XCTAssertEqual(try Data(contentsOf: store.backup), doc.original)
+    }
+
+    func testRollbackDoesNotOverwriteExternalChange() throws {
+        let (_, store) = try fixture()
+        try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111"}"#.utf8).write(to: store.config)
+        let doc = try store.load()
+        var draft = doc.initial
+        draft.gap = "55"
+        let external = Data("external".utf8)
+        var restarts = 0
+        XCTAssertThrowsError(try store.apply(document: doc, draft: draft, validateBackend: { _ in true }, restart: {
+            restarts += 1
+            try external.write(to: store.config)
+            throw ControlError.failed("fail")
+        }))
+        XCTAssertEqual(restarts, 1)
+        XCTAssertEqual(try Data(contentsOf: store.config), external)
+        XCTAssertEqual(try Data(contentsOf: store.backup), doc.original)
+    }
+
+    func testExternalEditDuringValidationIsNotOverwritten() throws {
+        let (_, store) = try fixture()
+        try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111"}"#.utf8).write(to: store.config)
+        let doc = try store.load()
+        var draft = doc.initial
+        draft.gap = "55"
+        let external = Data("external-change".utf8)
+        XCTAssertThrowsError(try store.apply(document: doc, draft: draft, validateBackend: { _ in
+            try external.write(to: store.config)
+            return true
+        }, restart: { XCTFail("Must not restart") }))
+        XCTAssertEqual(try Data(contentsOf: store.config), external)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: store.backup.path))
+    }
+
+    func testRollbackRestartFailureIsReported() throws {
+        let (_, store) = try fixture()
+        try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111"}"#.utf8).write(to: store.config)
+        let doc = try store.load()
+        var draft = doc.initial
+        draft.gap = "55"
+        var calls = 0
+        do {
+            try store.apply(document: doc, draft: draft, validateBackend: { _ in true }, restart: {
+                calls += 1
+                throw ControlError.failed("offline")
+            })
+            XCTFail("Must report the failure")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("restored"))
+        }
+        XCTAssertEqual(calls, 2)
+        XCTAssertEqual(try Data(contentsOf: store.config), doc.original)
+    }
+}
