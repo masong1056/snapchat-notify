@@ -41,7 +41,7 @@ test("delivery failure records a gap and rebaselines before further changes", as
     setTimeout: () => 1,
     clearTimeout() {},
     console: { error() {} },
-    chrome: { runtime: { async sendMessage(message) {
+    chrome: { storage: { local: { get: async () => ({}) } }, runtime: { async sendMessage(message) {
       messages.push(structuredClone(message));
       if (message.kind === "rows" && message.events.length && fail) {
         fail = false;
@@ -89,7 +89,7 @@ test("unknown label changes produce an event without transmitting labels or fing
     MutationObserver: class { observe() {} },
     setInterval: (callback) => { interval = callback; },
     setTimeout: () => 1, clearTimeout() {}, console: { error() {} },
-    chrome: { runtime: { async sendMessage(message) {
+    chrome: { storage: { local: { get: async () => ({}) } }, runtime: { async sendMessage(message) {
       messages.push(structuredClone(message));
       notify();
       return { ok: true };

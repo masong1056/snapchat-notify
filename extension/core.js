@@ -31,7 +31,7 @@
     return Object.hasOwn(LABELS, normalized) ? LABELS[normalized] : "unrecognized";
   }
 
-  async function parseRow(row, fingerprint) {
+  async function parseRow(row, fingerprint, diagnostic = false) {
     const labelled = row.getAttribute("aria-labelledby");
     if (!labelled) return null;
     const ids = labelled.trim().split(/\s+/);
@@ -42,22 +42,27 @@
     const titleElement = row.querySelector(`[id="${title}"]`);
     const statusElement = row.querySelector(`[id="${status}"]`);
     const time = row.querySelector("time[datetime]");
-    if (!titleElement || !statusElement || !time) return null;
-    const rawTime = time.getAttribute("datetime");
-    if (!rawTime || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(rawTime)) return null;
-    const parsed = Date.parse(rawTime);
-    if (!Number.isFinite(parsed)) return null;
+    if (!titleElement || !statusElement) return null;
+    let datetime = null;
+    if (time) {
+      const rawTime = time.getAttribute("datetime");
+      if (!rawTime || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(rawTime)) return null;
+      const parsed = Date.parse(rawTime);
+      if (!Number.isFinite(parsed)) return null;
+      datetime = new Date(parsed).toISOString();
+    }
     const text = statusElement.textContent;
     const classification = classifyStatus(text);
-    const result = { uuid, status: classification, datetime: new Date(parsed).toISOString() };
+    const result = { uuid, status: classification, datetime };
     if (classification === "unrecognized") {
       result.unknownFingerprint = await fingerprint(normalizeStatus(text));
+      if (diagnostic) result.diagnostic_label = text.slice(0, 40);
     }
     return result;
   }
 
   function dedupKey(row, token) {
-    const base = `${row.uuid}|${row.status}|${row.datetime}`;
+    const base = `${row.uuid}|${row.status}|${row.datetime ?? "unknown"}`;
     return token === undefined ? base : `${base}|${token}`;
   }
 
@@ -65,7 +70,8 @@
     if (!previous) return null;
     const statusChanged = previous.status !== current.status ||
       (current.status === "unrecognized" && previous.unknownFingerprint !== current.unknownFingerprint);
-    const datetimeChanged = previous.datetime !== current.datetime;
+    const datetimeChanged = previous.datetime !== null && current.datetime !== null &&
+      previous.datetime !== current.datetime;
     if (!statusChanged && !datetimeChanged) return null;
     let type = current.status;
     let confidence = type === "unrecognized" ? "unknown" : "observed-label";
@@ -76,7 +82,7 @@
       type = "chat";
       confidence = "inferred";
     }
-    return {
+    const event = {
       observed_at: observedAt,
       contact_uuid: current.uuid,
       event_type: type,
@@ -87,17 +93,36 @@
       datetime_changed: datetimeChanged,
       status: "new"
     };
+    if (type === "unrecognized" && typeof current.diagnostic_label === "string") {
+      event.diagnostic_label = current.diagnostic_label;
+    }
+    return event;
+  }
+
+  function transient(row) {
+    return row.status === "calling" || row.status === "unrecognized";
   }
 
   function diffRows(previousRows, rows, observedAt, newToken) {
     const next = new Map(previousRows);
     const events = [];
+    const restored = [];
     for (const row of rows) {
-      const event = eventForChange(next.get(row.uuid), row, observedAt, newToken);
+      const previous = next.get(row.uuid);
+      const current = { ...row, datetime: row.datetime ?? previous?.datetime ?? null };
+      if (previous && transient(current)) {
+        current.resumeState = transient(previous) ? previous.resumeState : { status: previous.status, datetime: previous.datetime };
+      }
+      const resume = previous?.resumeState;
+      const isRestored = previous && transient(previous) && !transient(current) && resume &&
+        resume.status === current.status && resume.datetime === current.datetime;
+      const event = isRestored ? null : eventForChange(previous, current, observedAt, newToken);
       if (event) events.push(event);
-      next.set(row.uuid, row);
+      if (isRestored) restored.push(row.uuid);
+      delete current.diagnostic_label;
+      next.set(row.uuid, current);
     }
-    return { state: next, events };
+    return { state: next, events, restored };
   }
 
   function validEvent(event) {
@@ -112,7 +137,9 @@
     const parts = event.dedup_key.split("|");
     if (parts[0] !== event.contact_uuid || !TYPES.has(parts[1])) return false;
     if (event.status_changed ? parts.length !== 4 || normalizeUuid(parts[3]) !== parts[3] : parts.length !== 3) return false;
-    if (!Number.isFinite(Date.parse(parts[2])) || new Date(parts[2]).toISOString() !== parts[2]) return false;
+    if (parts[2] !== "unknown" && (!Number.isFinite(Date.parse(parts[2])) || new Date(parts[2]).toISOString() !== parts[2])) return false;
+    if (event.diagnostic_label !== undefined &&
+        (event.event_type !== "unrecognized" || typeof event.diagnostic_label !== "string" || event.diagnostic_label.length > 40)) return false;
     return true;
   }
 
@@ -120,13 +147,13 @@
     return !!normalizeUuid(uuid) && normalizeUuid(uuid) === normalizeUuid(target);
   }
 
-  function appendUnique(records, events, target) {
+  function appendUnique(records, events, target, diagnostic = false) {
     const result = records.slice();
     const keys = new Set(records.filter((record) => record.record_type === "event").map((record) => record.dedup_key));
     for (const event of events) {
       if (keys.has(event.dedup_key)) continue;
       keys.add(event.dedup_key);
-      result.push({
+      const record = {
         record_type: "event",
         observed_at: event.observed_at,
         contact_uuid: event.contact_uuid,
@@ -138,7 +165,9 @@
         status_changed: event.status_changed,
         datetime_changed: event.datetime_changed,
         status: "new"
-      });
+      };
+      if (diagnostic && typeof event.diagnostic_label === "string") record.diagnostic_label = event.diagnostic_label;
+      result.push(record);
     }
     return result;
   }

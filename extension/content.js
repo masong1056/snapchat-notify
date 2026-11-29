@@ -44,9 +44,10 @@
 
   async function scanRows() {
     const scanGeneration = generation;
+    const { diagnostic } = await chrome.storage.local.get("diagnostic");
     const rows = [];
     for (const element of document.querySelectorAll('div[role="button"][aria-labelledby]')) {
-      const row = await SnapMonitor.parseRow(element, fingerprint);
+      const row = await SnapMonitor.parseRow(element, fingerprint, diagnostic === true);
       if (row) rows.push(row);
     }
     if (scanGeneration !== generation) return;
@@ -56,7 +57,7 @@
       started = true;
       health("baseline-taken");
     }
-    send({ kind: "rows", uuids: rows.map((row) => row.uuid), events: result.events });
+    send({ kind: "rows", uuids: rows.map((row) => row.uuid), events: result.events, restored: result.restored });
   }
 
   function scan() {

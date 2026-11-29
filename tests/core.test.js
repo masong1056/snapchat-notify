@@ -136,6 +136,39 @@ test("calling punctuation changes are not separate transitions", async () => {
   assert.equal(core.diffRows(baseline.state, [rerender], t2, token).events.length, 0);
 });
 
+test("exact ringing markup is parsed without a time element", async () => {
+  const markup = '<div class="ovUsZ"><span class="GQKvA" id="status-08a90cb8-21a9-5c6a-ac01-951f7277f002"><span class="lEeuK"><span class="nonIntl">Calling...</span></span></span></div>';
+  const text = markup.match(/<span class="nonIntl">([^<]+)<\/span>/)[1];
+  const fixture = fakeRow({ text });
+  const query = fixture.querySelector;
+  fixture.querySelector = (selector) => selector === "time[datetime]" ? null : query(selector);
+  assert.deepEqual(await core.parseRow(fixture, fingerprint), row(a, "calling", null));
+  assert.equal(core.classifyStatus("\u00a0Calling\u00a0…\u00a0"), "calling");
+});
+
+test("calling and unknown transient restoration is health only, new missed call remains an event", () => {
+  let state = core.diffRows(new Map(), [row(a, "chat_and_snap", t1)], t1, token).state;
+  const call = core.diffRows(state, [row(a, "calling", null)], t2, token);
+  assert.equal(call.events[0].event_type, "calling");
+  assert.equal(call.events[0].datetime_changed, false);
+  const restored = core.diffRows(call.state, [row(a, "chat_and_snap", t1)], t2, token);
+  assert.equal(restored.events.length, 0);
+  assert.deepEqual(restored.restored, [a]);
+  const unknown = core.diffRows(restored.state, [{ ...row(a, "unrecognized", null), unknownFingerprint: "x" }], t2, token);
+  const restoredAgain = core.diffRows(unknown.state, [row(a, "chat_and_snap", t1)], t2, token);
+  assert.equal(restoredAgain.events.length, 0);
+  assert.deepEqual(restoredAgain.restored, [a]);
+  const missed = core.diffRows(call.state, [row(a, "missed_call", t1)], t2, token);
+  assert.equal(missed.events[0].event_type, "missed_call");
+  const newer = core.diffRows(call.state, [row(a, "chat_and_snap", t2)], t2, token);
+  assert.equal(newer.events[0].event_type, "chat_and_snap");
+  assert.equal(newer.events[0].datetime_changed, true);
+  state = core.diffRows(new Map(), [row(a, "calling", null)], t1, token).state;
+  const noKnownTime = core.diffRows(state, [row(a, "missed_call", null)], t2, token);
+  assert.equal(noKnownTime.events[0].datetime_changed, false);
+  assert.equal(core.validEvent(noKnownTime.events[0]), true);
+});
+
 test("combined state after unread snap infers chat without timestamp change", () => {
   const event = core.eventForChange(row(a, "snap", t1), row(a, "chat_and_snap", t1), t2, token);
   assert.equal(event.event_type, "chat");

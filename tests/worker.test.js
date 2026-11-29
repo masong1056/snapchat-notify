@@ -46,9 +46,9 @@ test("worker reload keeps target and dedup records while reinitializing health",
     nextTime,
     () => "00000000-0000-4000-8000-000000000001"
   );
-  assert.equal((await send({ kind: "rows", uuids: [uuid], events: [event] }, page)).ok, true);
+  assert.equal((await send({ kind: "rows", uuids: [uuid], events: [event], restored: [] }, page)).ok, true);
   send = startWorker(persisted);
-  assert.equal((await send({ kind: "rows", uuids: [uuid], events: [event] }, page)).ok, true);
+  assert.equal((await send({ kind: "rows", uuids: [uuid], events: [event], restored: [] }, page)).ok, true);
   const result = await send({ kind: "get" }, app);
   assert.equal(result.data.target, uuid);
   const events = result.data.records.filter((record) => record.record_type === "event");
@@ -63,5 +63,32 @@ test("worker reload keeps target and dedup records while reinitializing health",
   assert.equal(cleared.data.records.length, 0);
   assert.equal(cleared.data.target, uuid);
   assert.deepEqual(Array.from(cleared.data.observedUuids), [uuid]);
-  assert.equal((await send({ kind: "rows", uuids: [], events: [] }, { ...page, url: "https://www.snapchat.com/other" })).ok, false);
+  assert.equal((await send({ kind: "rows", uuids: [], events: [], restored: [] }, { ...page, url: "https://www.snapchat.com/other" })).ok, false);
+});
+
+test("diagnostics are opt-in, limited to unknown events, and scrubbed when disabled", async () => {
+  const persisted = {};
+  const app = { id: "extension-id", url: "chrome-extension://extension-id/popup.html" };
+  const page = { id: "extension-id", frameId: 0, tab: {}, url: "https://www.snapchat.com/web" };
+  const send = startWorker(persisted);
+  const event = core.eventForChange(
+    { uuid, status: "chat", datetime: firstTime },
+    { uuid, status: "unrecognized", datetime: firstTime, diagnostic_label: "private preview" },
+    nextTime, () => "00000000-0000-4000-8000-000000000001"
+  );
+  assert.equal((await send({ kind: "rows", uuids: [uuid], events: [event], restored: [uuid] }, page)).ok, true);
+  let result = await send({ kind: "get" }, app);
+  assert.equal(result.data.diagnostic, false);
+  assert.equal(result.data.records.some((record) => record.health === "state-restored" && record.contact_uuid === uuid), true);
+  assert.equal(JSON.stringify(result.data.records).includes("private preview"), false);
+  assert.equal((await send({ kind: "set-diagnostic", enabled: true }, app)).ok, true);
+  const second = { ...event, dedup_key: event.dedup_key.replace("000000000001", "000000000002") };
+  assert.equal((await send({ kind: "rows", uuids: [uuid], events: [second], restored: [] }, page)).ok, true);
+  result = await send({ kind: "get" }, app);
+  assert.equal(result.data.records.some((record) => record.diagnostic_label === "private preview"), true);
+  assert.equal((await send({ kind: "set-diagnostic", enabled: false }, app)).ok, true);
+  result = await send({ kind: "get" }, app);
+  assert.equal(result.data.diagnostic, false);
+  assert.equal(JSON.stringify(result.data.records).includes("private preview"), false);
+  assert.equal((await send({ kind: "rows", uuids: [uuid], events: [{ ...event, diagnostic_label: "x".repeat(41) }], restored: [] }, page)).ok, false);
 });

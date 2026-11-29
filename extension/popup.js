@@ -15,6 +15,7 @@ async function refresh() {
   try {
     data = await request({ kind: "get" });
     target.value = data.target;
+    document.getElementById("diagnostic").checked = data.diagnostic;
     document.getElementById("uuids").textContent = data.observedUuids.join("\n") || "No rows observed yet.";
     document.getElementById("records").textContent = JSON.stringify(data.records.slice(-50).reverse(), null, 2);
     error.textContent = "";
@@ -41,6 +42,15 @@ document.getElementById("save").addEventListener("click", async () => {
   }
 });
 document.getElementById("refresh").addEventListener("click", refresh);
+document.getElementById("diagnostic").addEventListener("change", async (event) => {
+  try {
+    await request({ kind: "set-diagnostic", enabled: event.target.checked });
+    await refresh();
+  } catch (problem) {
+    error.textContent = problem.message;
+    event.target.checked = !event.target.checked;
+  }
+});
 document.getElementById("clear").addEventListener("click", () => {
   document.getElementById("confirm-clear").hidden = false;
 });
@@ -63,8 +73,11 @@ document.getElementById("json").addEventListener("click", async () => {
 document.getElementById("csv").addEventListener("click", async () => {
   await refresh();
   if (error.textContent) return;
-  const fields = ["record_type", "observed_at", "contact_uuid", "is_target", "event_type", "source", "confidence", "dedup_key", "status_changed", "datetime_changed", "status", "health"];
-  const quote = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
+  const fields = ["record_type", "observed_at", "contact_uuid", "is_target", "event_type", "source", "confidence", "dedup_key", "status_changed", "datetime_changed", "status", "health", "diagnostic_label"];
+  const quote = (value) => {
+    const text = String(value ?? "");
+    return `"${(/^[\s]*[=+\-@]/.test(text) ? "'" + text : text).replaceAll('"', '""')}"`;
+  };
   const csv = [fields.join(","), ...data.records.map((record) => fields.map((field) => quote(record[field])).join(","))].join("\r\n");
   download(csv, "text/csv", "chat-list-log.csv");
 });

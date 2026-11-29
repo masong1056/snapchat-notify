@@ -7,7 +7,7 @@ const vm = require("node:vm");
 
 test("clearing the log requires explicit in-popup confirmation", async () => {
   const elements = {};
-  for (const id of ["version", "target", "error", "uuids", "records", "save", "refresh", "json", "csv", "clear", "confirm-clear", "confirm-clear-yes", "confirm-clear-no"]) {
+  for (const id of ["version", "diagnostic", "target", "error", "uuids", "records", "save", "refresh", "json", "csv", "clear", "confirm-clear", "confirm-clear-yes", "confirm-clear-no"]) {
     elements[id] = { hidden: id === "confirm-clear", value: "", textContent: "", addEventListener(_type, callback) { this.click = callback; } };
   }
   const calls = [];

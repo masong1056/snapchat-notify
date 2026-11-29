@@ -45,10 +45,12 @@ async function handle(message, sender) {
     if (message.kind === "health" && HEALTH.has(message.health)) {
       data.records.push(healthRecord(message.health));
     } else if (message.kind === "rows" && Array.isArray(message.uuids) && Array.isArray(message.events) &&
+      Array.isArray(message.restored) && message.restored.every((uuid) => SnapMonitor.normalizeUuid(uuid) === uuid) &&
       message.uuids.every((uuid) => SnapMonitor.normalizeUuid(uuid) === uuid) &&
       message.events.every(SnapMonitor.validEvent)) {
       data.observedUuids = [...new Set([...data.observedUuids, ...message.uuids])].slice(-LIMIT);
-      data.records = SnapMonitor.appendUnique(data.records, message.events, data.target);
+      data.records = SnapMonitor.appendUnique(data.records, message.events, data.target, data.diagnostic);
+      for (const uuid of message.restored) data.records.push({ ...healthRecord("state-restored"), contact_uuid: uuid });
     } else {
       throw new Error("Invalid observation");
     }
@@ -65,6 +67,12 @@ async function handle(message, sender) {
     }
     if (message.kind === "clear-log") {
       await MonitorStorage.save({ records: [] });
+      return {};
+    }
+    if (message.kind === "set-diagnostic" && typeof message.enabled === "boolean") {
+      const data = await MonitorStorage.load();
+      const records = data.records.map(({ diagnostic_label, ...record }) => record);
+      await MonitorStorage.save({ diagnostic: message.enabled, ...(message.enabled ? {} : { records }) });
       return {};
     }
   }
