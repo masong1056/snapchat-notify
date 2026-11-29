@@ -59,6 +59,23 @@ test("agent install and uninstall are idempotent and preserve unrelated files", 
   assert.equal(fs.readFileSync(files[0].file, "utf8"), "unrelated");
 });
 
+test("managed agents keep code separate from private data and record ownership there", (t) => {
+  const { dir, options, loaded } = fixture(t);
+  const dataHome = path.join(dir, "managed data");
+  const managed = { ...options, dataHome };
+  const items = definitions(managed);
+  assert.match(items[1].content, /<key>SNAP_HOME<\/key>/);
+  assert.ok(items[1].content.includes(dataHome));
+  assert.ok(items[1].content.includes(path.join(dataHome, "data", "agent-logs")));
+  assert.ok(items[1].content.includes(path.join(options.repo, "helper", "cli.js")));
+  manageAgents("install", managed);
+  assert.ok(fs.existsSync(path.join(dataHome, "data", "agents.json")));
+  assert.equal(loaded.size, 2);
+  manageAgents("uninstall", managed);
+  assert.equal(loaded.size, 0);
+  assert.throws(() => definitions({ ...options, dataHome: "relative" }), /directory/);
+});
+
 test("modified owned agents and unrelated loaded labels are never removed", (t) => {
   const { options, loaded } = fixture(t);
   manageAgents("install", options);

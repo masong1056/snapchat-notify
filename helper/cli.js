@@ -13,14 +13,16 @@ const { manageAgents } = require("./agents");
 const { acquireLock, alive } = require("./lock");
 const { GapMonitor, readState, statusFromState } = require("./monitor");
 const { machineStatus } = require("./status-json");
+const { layout } = require("./layout");
 
 const root = __dirname;
-const log = path.join(root, "data", "events.jsonl");
-const rawLog = path.join(root, "data", "raw.jsonl");
-const database = path.join(root, "data", "history.sqlite");
-const stateFile = path.join(root, "data", "trigger-state.json");
-const lockFile = path.join(root, "data", "watch.lock");
-const monitorStateFile = path.join(root, "data", "monitor-state.json");
+const storage = layout(root, process.env.SNAP_HOME);
+const log = path.join(storage.data, "events.jsonl");
+const rawLog = path.join(storage.data, "raw.jsonl");
+const database = path.join(storage.data, "history.sqlite");
+const stateFile = path.join(storage.data, "trigger-state.json");
+const lockFile = path.join(storage.data, "watch.lock");
+const monitorStateFile = path.join(storage.data, "monitor-state.json");
 const usage = "Usage: node helper/cli.js watch [--discovery] [--raw] | tail [--follow] | export <new-file> | purge-raw | status [--json] | config validate <file> | history list [limit] | history export <json|csv> <new-file> | history import [jsonl-file] | install-agent | uninstall-agent | agent-status";
 
 async function showStatus(machine = false) {
@@ -32,7 +34,7 @@ async function showStatus(machine = false) {
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
   }
-  const config = loadConfig(path.join(root, "config.json"));
+  const config = loadConfig(path.join(storage.home, "config.json"));
   const result = { ...statusFromState(readState(monitorStateFile), running, Date.now(), config.monitor.gapSeconds),
     last_connection_health: null, last_event: null, last_trigger: null };
   try {
@@ -51,7 +53,7 @@ async function showStatus(machine = false) {
     if (error.code !== "ENOENT") throw error;
   }
   result.watcher_lock_present = fs.existsSync(lockFile);
-  console.log(machine ? JSON.stringify(machineStatus(result)) : JSON.stringify(result, null, 2));
+  console.log(machine ? JSON.stringify({ ...machineStatus(result), layout: storage.managed ? "managed" : "legacy checkout" }) : JSON.stringify(result, null, 2));
 }
 
 function showTail(follow) {
@@ -90,9 +92,11 @@ async function main(args) {
     if (major < 22 || (major === 22 && minor < 4) || typeof globalThis.WebSocket !== "function") {
       throw new Error("Node.js 22.4 or newer is required.");
     }
-    const config = loadConfig(path.join(root, "config.json"));
+    const config = loadConfig(path.join(storage.home, "config.json"));
     const options = { discovery: rest.includes("--discovery"), raw: rest.includes("--raw") };
-    if (options.raw) console.error("WARNING: raw notification titles and bodies will be stored locally in helper/data/raw.jsonl.");
+    if (options.raw) console.error(storage.managed ?
+      "WARNING: raw notification titles and bodies will be stored locally in SNAP_HOME/data/raw.jsonl." :
+      "WARNING: raw notification titles and bodies will be stored locally in helper/data/raw.jsonl.");
     const release = acquireLock(lockFile);
     let pipeline;
     let monitor;
@@ -156,12 +160,13 @@ async function main(args) {
       process.exitCode = 1;
     }
   } else if (["install-agent", "uninstall-agent", "agent-status"].includes(command) && rest.length === 0) {
-    if (command === "install-agent") loadConfig(path.join(root, "config.json"));
+    if (command === "install-agent") loadConfig(path.join(storage.home, "config.json"));
     const operation = { "install-agent": "install", "uninstall-agent": "uninstall", "agent-status": "status" }[command];
-    manageAgents(operation, { home: os.homedir(), repo: path.dirname(root), node: process.execPath, uid: process.getuid() });
+    manageAgents(operation, { home: os.homedir(), repo: path.dirname(root), node: process.execPath,
+      uid: process.getuid(), dataHome: storage.managed ? storage.home : undefined });
   } else if (command === "history") {
     const [action, ...args] = rest;
-    const config = loadConfig(path.join(root, "config.json"));
+    const config = loadConfig(path.join(storage.home, "config.json"));
     const history = new History(database, config.history.retentionDays);
     try {
       if (action === "list" && args.length <= 1 && (!args.length || /^[1-9]\d{0,3}$/.test(args[0]))) {

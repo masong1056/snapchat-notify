@@ -11,7 +11,7 @@ const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const xml = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;")
   .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 
-function plist(label, args, home, cwd) {
+function plist(label, args, home, cwd, dataHome) {
   const array = args.map((arg) => `      <string>${xml(arg)}</string>`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -25,6 +25,7 @@ ${array}
     <key>EnvironmentVariables</key><dict>
       <key>HOME</key><string>${xml(home)}</string>
       <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
+${dataHome ? `      <key>SNAP_HOME</key><string>${xml(dataHome)}</string>\n` : ""}\
     </dict>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
@@ -36,15 +37,16 @@ ${array}
 `;
 }
 
-function definitions({ home, repo, node, chrome = CHROME }) {
+function definitions({ home, repo, node, chrome = CHROME, dataHome }) {
   const runner = path.join(repo, "helper", "agent-runner.js");
-  const directory = path.join(repo, "helper", "data", "agent-logs");
+  if (dataHome !== undefined && !path.isAbsolute(dataHome)) throw new Error("Invalid managed data directory.");
+  const directory = path.join(dataHome || path.join(repo, "helper"), "data", "agent-logs");
   return [
     { label: LABELS[0], content: plist(LABELS[0], [node, runner, path.join(directory, "chrome"),
       "quiet", chrome, "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222",
-      `--user-data-dir=${path.join(home, "SnapChrome")}`, "https://www.snapchat.com/web"], home, repo) },
+      `--user-data-dir=${path.join(home, "SnapChrome")}`, "https://www.snapchat.com/web"], home, repo, dataHome) },
     { label: LABELS[1], content: plist(LABELS[1], [node, runner, path.join(directory, "watcher"),
-      "capture", node, path.join(repo, "helper", "cli.js"), "watch", "--discovery"], home, repo) }
+      "capture", node, path.join(repo, "helper", "cli.js"), "watch", "--discovery"], home, repo, dataHome) }
   ].map((item) => ({ ...item, file: path.join(home, "Library", "LaunchAgents", `${item.label}.plist`) }));
 }
 
@@ -60,11 +62,11 @@ function readRegular(filename) {
   return fs.readFileSync(filename, "utf8");
 }
 
-function manageAgents(operation, { home, repo, node, uid, chrome = CHROME, run = command, print = console.log }) {
+function manageAgents(operation, { home, repo, node, uid, chrome = CHROME, dataHome, run = command, print = console.log }) {
   const domain = `gui/${uid}`;
   if (!run(["print", domain])) throw new Error(`No accessible ${domain} GUI session. Log in to macOS first.`);
-  const items = definitions({ home, repo, node, chrome });
-  const manifestFile = path.join(repo, "helper", "data", "agents.json");
+  const items = definitions({ home, repo, node, chrome, dataHome });
+  const manifestFile = path.join(dataHome || path.join(repo, "helper"), "data", "agents.json");
   const manifest = { version: 1, items: items.map(({ label, file, content }) => ({ label, file, hash: hash(content) })) };
   let saved;
   try { saved = JSON.parse(readRegular(manifestFile)); } catch (error) {
