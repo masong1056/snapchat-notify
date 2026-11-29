@@ -2,6 +2,7 @@
 
 const target = document.getElementById("target");
 const error = document.getElementById("error");
+document.getElementById("version").textContent = chrome.runtime.getManifest().version;
 let data = { records: [], observedUuids: [] };
 
 async function request(message) {

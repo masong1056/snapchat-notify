@@ -7,19 +7,20 @@ const vm = require("node:vm");
 
 test("clearing the log requires explicit in-popup confirmation", async () => {
   const elements = {};
-  for (const id of ["target", "error", "uuids", "records", "save", "refresh", "json", "csv", "clear", "confirm-clear", "confirm-clear-yes", "confirm-clear-no"]) {
+  for (const id of ["version", "target", "error", "uuids", "records", "save", "refresh", "json", "csv", "clear", "confirm-clear", "confirm-clear-yes", "confirm-clear-no"]) {
     elements[id] = { hidden: id === "confirm-clear", value: "", textContent: "", addEventListener(_type, callback) { this.click = callback; } };
   }
   const calls = [];
   const context = vm.createContext({
     document: { getElementById: (id) => elements[id] },
-    chrome: { runtime: { async sendMessage(message) {
+    chrome: { runtime: { getManifest: () => ({ version: "7.8.9" }), async sendMessage(message) {
       calls.push(message.kind);
       return { ok: true, data: { target: "", observedUuids: [], records: [] } };
     } } }
   });
   vm.runInContext(fs.readFileSync(path.join(__dirname, "../extension/popup.js"), "utf8"), context);
   await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(elements.version.textContent, "7.8.9");
   elements.clear.click();
   assert.equal(elements["confirm-clear"].hidden, false);
   assert.equal(calls.includes("clear-log"), false);

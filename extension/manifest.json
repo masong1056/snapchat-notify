@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Snapchat Chat List Monitor",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Locally records observed Snapchat Web chat-list state changes.",
   "permissions": ["storage"],
   "host_permissions": ["https://www.snapchat.com/*"],
