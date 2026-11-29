@@ -55,12 +55,12 @@ Run these commands from the root of this repository. Terminal windows must remai
 2. Create the local, gitignored configuration and open it for editing:
 
    ```sh
-   cp helper/config.example.json helper/config.json
+   cp -n helper/config.example.json helper/config.json
    chmod 600 helper/config.json
    open -e helper/config.json
    ```
 
-   Set `targetUuid` to the target conversation UUID from your own testing and optionally set `targetName` to the exact notification title for that person. At least one must be set. Save the JSON and close the editor. The display name remains in this local config; it is not included in the normal log.
+   The copy command leaves an existing config alone. Set `targetUuid` to the target conversation UUID from your own testing and optionally set `targetName` to the exact notification title for that person. At least one must be set. Save the JSON and close the editor. The display name remains in this local config; it is not included in the normal log.
 
 3. In the first Terminal window, start the dedicated Chrome profile:
 
