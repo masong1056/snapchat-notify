@@ -72,7 +72,7 @@ public struct OverviewPresentation {
 
         if let history {
             if let event = history.lastEvent {
-                activity = event.isTarget ? "\(event.type.label) from \(event.contactLabel ?? "a monitored person")" :
+                activity = event.isTarget ? "\(event.type.label) linked to \(event.contactLabel ?? "a monitored person")" :
                     "\(event.type.label) from other or unconfirmed activity"
                 activityDate = event.observedAt
             } else {

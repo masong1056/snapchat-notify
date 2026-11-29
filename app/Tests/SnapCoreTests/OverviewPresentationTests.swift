@@ -80,6 +80,13 @@ final class OverviewPresentationTests: XCTestCase {
                                           historyUnavailable: false, settings: nil)
         XCTAssertEqual(result.activity, "No activity recorded yet")
         XCTAssertEqual(result.shortcut, "No Shortcut result recorded yet")
+        let labeled = EventRow(id: 2, observedAt: Date(timeIntervalSince1970: 0), type: .chat,
+                               isTarget: true, automation: [], contactLabel: "Example")
+        let labeledHistory = HistorySnapshot(events: [labeled], health: [], lastEvent: labeled, lastShortcut: nil,
+                                             lastShortcutResult: nil, contactLabelsUnavailable: false)
+        let labeledResult = OverviewPresentation(status: status(.healthy), hasRefreshed: true, history: labeledHistory,
+                                                 historyUnavailable: false, settings: nil)
+        XCTAssertEqual(labeledResult.activity, "Chat linked to Example")
     }
 
     func testSavedSettingsDescribeOffDryRunShortcutAndScript() throws {
