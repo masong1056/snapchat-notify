@@ -2,18 +2,18 @@
 
 const fs = require("node:fs");
 const path = require("node:path");
-const { constants } = require("node:fs");
 const os = require("node:os");
 const readline = require("node:readline");
 const { loadConfig } = require("./lib");
 const { CdpWatcher } = require("./cdp");
-const { History, importJsonl, toCsv } = require("./history");
+const { History, importJsonl, toCsv, publicRecord } = require("./history");
 const { Pipeline } = require("./pipeline");
 const { manageAgents } = require("./agents");
 const { acquireLock, alive } = require("./lock");
 const { GapMonitor, readState, statusFromState } = require("./monitor");
 const { machineStatus } = require("./status-json");
 const { layout } = require("./layout");
+const { Contacts, discoveryState, startDiscovery, stopDiscovery, observeNotification, targetKey } = require("./contacts");
 
 const root = __dirname;
 const storage = layout(root, process.env.SNAP_HOME);
@@ -23,6 +23,8 @@ const database = path.join(storage.data, "history.sqlite");
 const stateFile = path.join(storage.data, "trigger-state.json");
 const lockFile = path.join(storage.data, "watch.lock");
 const monitorStateFile = path.join(storage.data, "monitor-state.json");
+const contactsFile = path.join(storage.data, "contacts.sqlite");
+const discoveryFile = path.join(storage.data, "contacts-discovery.json");
 const usage = "Usage: node helper/cli.js watch [--discovery] [--raw] | tail [--follow] | export <new-file> | purge-raw | status [--json] | config validate <file> | history list [limit] | history export <json|csv> <new-file> | history import [jsonl-file] | install-agent | uninstall-agent | agent-status";
 
 async function showStatus(machine = false) {
@@ -53,26 +55,38 @@ async function showStatus(machine = false) {
     if (error.code !== "ENOENT") throw error;
   }
   result.watcher_lock_present = fs.existsSync(lockFile);
-  console.log(machine ? JSON.stringify({ ...machineStatus(result), layout: storage.managed ? "managed" : "legacy checkout" }) : JSON.stringify(result, null, 2));
+  const safe = { ...machineStatus(result), layout: storage.managed ? "managed" : "legacy checkout" };
+  console.log(machine ? JSON.stringify(safe) : JSON.stringify(safe, null, 2));
 }
 
 function showTail(follow) {
+  function emit(line) {
+    if (!line.trim()) return;
+    let record;
+    try { record = JSON.parse(line); } catch { throw new Error("Local JSONL contains invalid JSON."); }
+    console.log(JSON.stringify(publicRecord(record)));
+  }
   const initial = fs.readFileSync(log);
   const lines = initial.toString("utf8").trimEnd().split("\n").slice(-50);
-  if (initial.length) console.log(lines.join("\n"));
+  if (initial.length) for (const line of lines) emit(line);
   if (!follow) return;
   let offset = initial.length;
+  let pending = "";
   setInterval(() => {
     try {
       const current = fs.statSync(log).size;
-      if (current < offset) offset = 0;
+      if (current < offset) { offset = 0; pending = ""; }
       if (current === offset) return;
       const fd = fs.openSync(log, "r");
       try {
         const buffer = Buffer.alloc(Math.min(current - offset, 65536));
         const count = fs.readSync(fd, buffer, 0, buffer.length, offset);
         offset += count;
-        process.stdout.write(buffer.subarray(0, count));
+        pending += buffer.subarray(0, count).toString("utf8");
+        const lines = pending.split("\n");
+        pending = lines.pop();
+        if (pending.length > 65536) throw new Error("Local JSONL contains an oversized record.");
+        for (const line of lines) emit(line);
       } finally {
         fs.closeSync(fd);
       }
@@ -82,6 +96,26 @@ function showTail(follow) {
       process.exit();
     }
   }, 1000);
+}
+
+async function exportEventLog(destination) {
+  const fd = fs.openSync(path.resolve(destination), "wx", 0o600);
+  try {
+    const lines = readline.createInterface({ input: fs.createReadStream(log), crlfDelay: Infinity });
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      if (line.length > 65536) throw new Error("Local JSONL contains an oversized record.");
+      let record;
+      try { record = JSON.parse(line); } catch { throw new Error("Local JSONL contains invalid JSON."); }
+      fs.writeSync(fd, `${JSON.stringify(publicRecord(record))}\n`);
+    }
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+  } catch (error) {
+    try { fs.closeSync(fd); } catch {}
+    try { fs.unlinkSync(path.resolve(destination)); } catch (cleanup) { if (cleanup.code !== "ENOENT") throw cleanup; }
+    throw error;
+  }
 }
 
 async function main(args) {
@@ -101,17 +135,39 @@ async function main(args) {
     let pipeline;
     let monitor;
     try {
-      pipeline = new Pipeline({ config, log, rawLog, database, stateFile });
+      pipeline = new Pipeline({ config, log, rawLog, database, stateFile, labelEvent: (record) => {
+        if (!fs.existsSync(contactsFile)) return;
+        const contacts = new Contacts(contactsFile, { busyTimeout: 100 });
+        try { contacts.labelEvent(targetKey(config), record); } finally { contacts.close(); }
+      } });
       monitor = new GapMonitor({ config: config.monitor, stateFile: monitorStateFile, record: (record) => pipeline.record(record) });
       console.log("Watching loopback Chrome; notification attempts and health are logged locally. Press Ctrl+C to stop.");
       const watcher = new CdpWatcher({ config, options, record: (record, raw = false) => pipeline.record(record, raw),
+        observe: (payload) => {
+          try {
+            return observeNotification(payload, config.targetUuid, contactsFile, discoveryFile, config.history.retentionDays);
+          } catch {
+            console.error("Contact discovery is unavailable; no contact was recorded.");
+            return true;
+          }
+        },
         onState: (healthy, reason) => monitor.update(healthy, reason) });
       process.once("SIGINT", () => watcher.stop());
       process.once("SIGTERM", () => watcher.stop());
+      let nextContactPrune = 0;
       const timer = setInterval(() => {
         try { monitor.tick(); } catch {
           watcher.failure = new Error("Cannot update local monitoring state.");
           watcher.stop();
+        }
+        if (Date.now() >= nextContactPrune) {
+          nextContactPrune = Date.now() + 3600000;
+          try {
+            if (fs.existsSync(contactsFile)) {
+              const contacts = new Contacts(contactsFile, { busyTimeout: 100 });
+              try { contacts.prune(targetKey(config), Date.now(), config.history.retentionDays); } finally { contacts.close(); }
+            }
+          } catch { console.error("Contact retention cleanup is unavailable."); }
         }
       }, 5000);
       try { await watcher.run(); } finally {
@@ -124,10 +180,50 @@ async function main(args) {
         if (pipeline) await pipeline.close();
       } finally { release(); }
     }
+  } else if (command === "contacts") {
+    const [action, ...args] = rest;
+    if (action === "state" && args.length === 0) {
+      const state = discoveryState(discoveryFile);
+      console.log(JSON.stringify({ active: Boolean(state), expires: state?.expires ?? null }));
+    } else if (action === "start" && args.length === 1 && ["10", "60", "1440"].includes(args[0])) {
+      startDiscovery(discoveryFile, Number(args[0]) * 60000);
+      console.log(JSON.stringify({ ok: true }));
+    } else if (action === "stop" && args.length === 0) {
+      stopDiscovery(discoveryFile);
+      console.log(JSON.stringify({ ok: true }));
+    } else if (["list", "rename", "nickname-current", "forget", "forget-all", "pin"].includes(action)) {
+      let input = {};
+      if (["rename", "nickname-current", "forget", "pin"].includes(action)) {
+        let text = "";
+        for await (const chunk of process.stdin) {
+          text += chunk;
+          if (text.length > 4096) throw new Error("Invalid contacts request.");
+        }
+        input = JSON.parse(text);
+      }
+      if (args.length) throw new Error("Invalid contacts request.");
+      const config = loadConfig(path.join(storage.home, "config.json"));
+      const contacts = new Contacts(contactsFile);
+      try {
+        if (action === "list") {
+          const state = discoveryState(discoveryFile);
+          console.log(JSON.stringify({ contacts: contacts.list(targetKey(config), Date.now(), config.history.retentionDays),
+            discovery: { active: Boolean(state), expires: state?.expires ?? null } }));
+        }
+        else {
+          if (action === "rename") contacts.rename(input.handle, input.name);
+          if (action === "nickname-current") contacts.nicknameCurrent(targetKey(config), input.name);
+          if (action === "forget") contacts.forget(input.handle);
+          if (action === "pin") contacts.pin(input.handle);
+          if (action === "forget-all") contacts.forgetAll();
+          console.log(JSON.stringify({ ok: true }));
+        }
+      } finally { contacts.close(); }
+    } else throw new Error("Invalid contacts request.");
   } else if (command === "tail" && (rest.length === 0 || (rest.length === 1 && rest[0] === "--follow"))) {
     showTail(rest.length === 1);
   } else if (command === "export" && rest.length === 1) {
-    fs.copyFileSync(log, path.resolve(rest[0]), constants.COPYFILE_EXCL);
+    await exportEventLog(rest[0]);
     console.log("Exported local event log.");
   } else if (command === "purge-raw" && rest.length === 0) {
     try {
@@ -170,9 +266,9 @@ async function main(args) {
     const history = new History(database, config.history.retentionDays);
     try {
       if (action === "list" && args.length <= 1 && (!args.length || /^[1-9]\d{0,3}$/.test(args[0]))) {
-        console.log(JSON.stringify(history.list(args.length ? Number(args[0]) : 100), null, 2));
+        console.log(JSON.stringify(history.list(args.length ? Number(args[0]) : 100).map(publicRecord), null, 2));
       } else if (action === "export" && args.length === 2 && ["json", "csv"].includes(args[0])) {
-        const records = history.list(-1);
+        const records = history.list(-1).map(publicRecord);
         const content = args[0] === "json" ? `${JSON.stringify(records, null, 2)}\n` : toCsv(records);
         fs.writeFileSync(path.resolve(args[1]), content, { flag: "wx", mode: 0o600 });
         console.log("Exported SQLite history.");
@@ -187,6 +283,6 @@ async function main(args) {
 }
 
 main(process.argv.slice(2)).catch((error) => {
-  console.error(error.message);
+  console.error(process.argv[2] === "contacts" ? "Contacts operation failed." : error.message);
   process.exitCode = 1;
 });

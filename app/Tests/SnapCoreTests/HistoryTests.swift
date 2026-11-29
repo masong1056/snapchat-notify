@@ -35,6 +35,19 @@ final class HistoryTests: XCTestCase {
         XCTAssertEqual(result.lastShortcut, parseDate("2026-11-29T07:59:02.000Z"))
         XCTAssertEqual(result.health.first?.gapDuration, 2.5)
         XCTAssertFalse(String(describing: result.events).contains("hidden"))
+        let labels = root.appendingPathComponent("contacts.sqlite")
+        var contacts: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(labels.path, &contacts), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(contacts, """
+            CREATE TABLE event_labels(nonce TEXT, name TEXT);
+            INSERT INTO event_labels VALUES('n1','Friend');
+            INSERT INTO event_labels VALUES('n2','Ignored');
+            """, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(contacts)
+        let labeled = try HistoryReader().read(database: file, contactsDatabase: labels)
+        XCTAssertNil(labeled.events[0].contactLabel)
+        XCTAssertEqual(labeled.events[1].contactLabel, "Friend")
+        XCTAssertFalse(labeled.contactLabelsUnavailable)
         let filtered = try HistoryReader().read(database: file, filter: .chat, newestFirst: false)
         XCTAssertEqual(filtered.events.map(\.type), [.chat])
         XCTAssertEqual(filtered.lastEvent?.type, .snap)

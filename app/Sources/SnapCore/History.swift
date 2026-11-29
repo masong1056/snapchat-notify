@@ -22,6 +22,7 @@ public struct EventRow: Identifiable {
     public let type: EventType
     public let isTarget: Bool
     public let automation: [String]
+    public let contactLabel: String?
 }
 
 public struct HealthRow: Identifiable {
@@ -36,6 +37,7 @@ public struct HistorySnapshot {
     public let health: [HealthRow]
     public let lastEvent: EventRow?
     public let lastShortcut: Date?
+    public let contactLabelsUnavailable: Bool
 }
 
 public enum HistoryError: LocalizedError {
@@ -91,7 +93,8 @@ private func automationLabels(_ value: String?) -> [String] {
 public struct HistoryReader {
     public init() {}
 
-    public func read(database: URL, filter: EventType? = nil, newestFirst: Bool = true, limit: Int = 500) throws -> HistorySnapshot {
+    public func read(database: URL, contactsDatabase: URL? = nil, filter: EventType? = nil,
+                     newestFirst: Bool = true, limit: Int = 500) throws -> HistorySnapshot {
         var db: OpaquePointer?
         guard sqlite3_open_v2(database.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX, nil) == SQLITE_OK else {
             if db != nil { sqlite3_close(db) }
@@ -99,10 +102,37 @@ public struct HistoryReader {
         }
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 1000)
-        let events = try readEvents(db, filter: filter, newestFirst: newestFirst, limit: max(1, min(limit, 500)))
-        let last = filter == nil && newestFirst ? events.first : try readEvents(db, filter: nil, newestFirst: true, limit: 1).first
+        var contacts: OpaquePointer?
+        var lookup: OpaquePointer?
+        var labelsUnavailable = false
+        if let file = contactsDatabase, FileManager.default.fileExists(atPath: file.path) {
+            if sqlite3_open_v2(file.path, &contacts, SQLITE_OPEN_READONLY, nil) == SQLITE_OK {
+                sqlite3_busy_timeout(contacts, 1000)
+                if sqlite3_prepare_v2(contacts, "SELECT name FROM event_labels WHERE nonce=?", -1, &lookup, nil) != SQLITE_OK {
+                    labelsUnavailable = true
+                }
+            } else { labelsUnavailable = true }
+        }
+        defer { if lookup != nil { sqlite3_finalize(lookup) }; if contacts != nil { sqlite3_close(contacts) } }
+        func label(_ nonce: String?) -> String? {
+            guard let lookup, let nonce else { return nil }
+            sqlite3_reset(lookup)
+            sqlite3_clear_bindings(lookup)
+            sqlite3_bind_text(lookup, 1, nonce, -1, transient)
+            let result = sqlite3_step(lookup)
+            if result == SQLITE_DONE { return nil }
+            guard result == SQLITE_ROW, let value = string(lookup, 0), !value.isEmpty, value.utf16.count <= 128,
+                  !value.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }),
+                  value.range(of: #"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"#, options: .regularExpression) == nil else {
+                labelsUnavailable = true
+                return nil
+            }
+            return value
+        }
+        let events = try readEvents(db, filter: filter, newestFirst: newestFirst, limit: max(1, min(limit, 500)), label: label)
+        let last = filter == nil && newestFirst ? events.first : try readEvents(db, filter: nil, newestFirst: true, limit: 1, label: label).first
         return HistorySnapshot(events: events, health: try readHealth(db), lastEvent: last,
-                               lastShortcut: try lastShortcut(db))
+                               lastShortcut: try lastShortcut(db), contactLabelsUnavailable: labelsUnavailable)
     }
 
     private func prepare(_ db: OpaquePointer?, _ sql: String) throws -> OpaquePointer? {
@@ -111,7 +141,8 @@ public struct HistoryReader {
         return statement
     }
 
-    private func readEvents(_ db: OpaquePointer?, filter: EventType?, newestFirst: Bool, limit: Int) throws -> [EventRow] {
+    private func readEvents(_ db: OpaquePointer?, filter: EventType?, newestFirst: Bool, limit: Int,
+                            label: (String?) -> String?) throws -> [EventRow] {
         let order = newestFirst ? "DESC" : "ASC"
         let whereClause = filter == nil ? "" : "WHERE event_type = ?"
         let sql = """
@@ -122,7 +153,7 @@ public struct HistoryReader {
         SELECT s.id, s.observed_at, s.event_type, s.is_target,
           group_concat(CASE WHEN t.trigger_kind IN ('shortcut','script') AND t.status IN
             ('success','failure','timeout','started','dry_run','skipped_cooldown','skipped_overlap','skipped_duplicate','state_error')
-            THEN t.trigger_kind || ':' || t.status END, '|')
+            THEN t.trigger_kind || ':' || t.status END, '|'), s.nonce
         FROM selected s LEFT JOIN triggers t ON t.nonce = s.nonce
         GROUP BY s.id ORDER BY s.observed_at \(order), s.id \(order)
         """
@@ -140,7 +171,8 @@ public struct HistoryReader {
             rows.append(EventRow(id: sqlite3_column_int64(statement, 0), observedAt: date,
                                  type: EventType(rawValue: rawType) ?? .unrecognized,
                                  isTarget: sqlite3_column_int(statement, 3) == 1,
-                                 automation: automationLabels(string(statement, 4))))
+                                 automation: automationLabels(string(statement, 4)),
+                                 contactLabel: sqlite3_column_int(statement, 3) == 1 ? label(string(statement, 5)) : nil))
         }
         return rows
     }

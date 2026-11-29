@@ -22,9 +22,15 @@ final class AppModel: ObservableObject {
     @Published var runtimeRecovery = false
     @Published var runtimePreview: RuntimeUpdatePreview?
     @Published var runtimeDiagnostic: String?
+    @Published var contacts: ContactsSnapshot?
+    @Published var contactsError: String?
+    @Published var contactsLoading = false
+    @Published var discoveryStatus: DiscoveryStatus?
+    @Published var discoveryUnavailable = false
     let fixtureMode: Bool
     private let fixtureState: String
     private var refreshing = false
+    private var contactsRefreshedAt: Date?
     private var timer: Timer?
 
     init() {
@@ -154,18 +160,99 @@ final class AppModel: ObservableObject {
             }
             do {
                 history = .success(try HistoryReader().read(database: checkout.appendingPathComponent("helper/data/history.sqlite"),
+                                                           contactsDatabase: checkout.appendingPathComponent("helper/data/contacts.sqlite"),
                                                            filter: filter, newestFirst: newestFirst))
             } catch { history = .failure(error) }
-            return (state, history, installation)
+            let discovery: Result<DiscoveryStatus, Error>? = fixture ? nil :
+                Result { try DiscoveryStatus.read(dataDirectory: checkout.appendingPathComponent("helper/data")) }
+            return (state, history, installation, discovery)
         }.value
         guard self.checkout == checkout else { return }
         status = result.0
         installationMessage = result.2
+        if let discovery = result.3 {
+            switch discovery {
+            case .success(let value): discoveryStatus = value; discoveryUnavailable = false
+            case .failure: discoveryUnavailable = true
+            }
+        }
         switch result.1 {
         case .success(let value): history = value; historyError = nil
         case .failure(let error): history = nil; historyError = error.localizedDescription
         }
         refreshedAt = Date()
+        if !fixtureMode && !busy && (contactsRefreshedAt == nil || Date().timeIntervalSince(contactsRefreshedAt!) >= 30) {
+            await refreshContacts()
+        }
+    }
+
+    var selectedContactName: String {
+        contacts?.contacts.first(where: \.selected)?.displayName ?? "Target"
+    }
+
+    var discoveryActive: Bool {
+        guard let discovery = discoveryStatus, discovery.active, let expires = discovery.expires else { return false }
+        return Date().timeIntervalSince1970 * 1000 < expires
+    }
+
+    func refreshContacts() async {
+        guard !fixtureMode, !contactsLoading, !busy, let checkout else { return }
+        contactsLoading = true
+        defer { contactsLoading = false }
+        contactsRefreshedAt = Date()
+        let result: (Result<ContactsSnapshot, Error>, Result<DiscoveryStatus, Error>?) = await Task.detached(priority: .utility) {
+            let client = ContactsClient(checkout: checkout)
+            let contacts = Result { try client.list() }
+            if case .success = contacts { return (contacts, nil) }
+            return (contacts, Result { try client.discoveryStatus() })
+        }.value
+        guard self.checkout == checkout else { return }
+        switch result.0 {
+        case .success(let value):
+            contacts = value
+            contactsError = nil
+            discoveryStatus = value.discovery
+            discoveryUnavailable = false
+        case .failure(let error):
+            contacts = nil
+            contactsError = error is ContactsError ? error.localizedDescription : "Contacts are unavailable."
+            if case .success(let status) = result.1 {
+                discoveryStatus = status
+                discoveryUnavailable = false
+            } else { discoveryUnavailable = true }
+        }
+    }
+
+    func runContacts(_ operation: String, handle: String? = nil, name: String? = nil, minutes: Int? = nil) async {
+        guard !busy, !contactsLoading else {
+            contactsError = "Contacts are busy. Please retry."
+            return
+        }
+        guard !fixtureMode, !migrationBlocked, let checkout else {
+            contactsError = "Contacts cannot be changed while controls are unavailable."
+            return
+        }
+        busy = true
+        contactsError = nil
+        let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+            Result {
+                let client = ContactsClient(checkout: checkout)
+                switch operation {
+                case "start": try client.start(minutes: minutes ?? 0)
+                case "stop": try client.stop()
+                case "nickname": try client.nicknameCurrent(name ?? "")
+                case "rename": try client.rename(handle: handle ?? "", name: name ?? "")
+                case "forget": try client.forget(handle: handle ?? "")
+                case "forget-all": try client.forgetAll()
+                default: throw ContactsError.invalid
+                }
+            }
+        }.value
+        busy = false
+        await refreshContacts()
+        if case .failure(let error) = result {
+            contactsError = error is ContactsError ? error.localizedDescription : "Contacts operation failed."
+        }
     }
 
     func runControl(_ action: String) async {
@@ -220,7 +307,7 @@ final class AppModel: ObservableObject {
     }
 
     func applySettings(_ document: ConfigDocument, draft: SettingsDraft) async -> Bool {
-        guard !busy, !migrationBlocked, let checkout else { return false }
+        guard !busy, !contactsLoading, !migrationBlocked, let checkout else { return false }
         guard !fixtureMode else { operationMessage = "Saving is disabled in fixture mode."; return false }
         busy = true
         operationMessage = nil
@@ -252,7 +339,12 @@ final class AppModel: ObservableObject {
                 let executable = try client.nodePath()
                 node = safePath(URL(fileURLWithPath: executable).resolvingSymlinksInPath().path)
                 stage = "candidate"
-                try SettingsStore(checkout: checkout).apply(document: document, draft: draft,
+                try SettingsStore(checkout: checkout).applySelection(document: document, draft: draft,
+                    resolve: { handle, label in
+                        stage = "contact"
+                        return try ContactsClient(checkout: checkout).resolveForSettings(handle: handle, expectedName: label)
+                    },
+                    pin: { handle in try ContactsClient(checkout: checkout).pin(handle: handle) },
                     validateBackend: {
                         stage = "validation"
                         return try BackendValidator().validate(node: executable, checkout: checkout, candidate: $0,
@@ -286,6 +378,7 @@ final class AppModel: ObservableObject {
         }.value
         settingsDiagnostic = diagnostic
         busy = false
+        contactsRefreshedAt = nil
         await refresh()
         switch outcome {
         case .success: operationMessage = "Settings applied; watcher restarted with a new heartbeat."; return true
@@ -294,7 +387,7 @@ final class AppModel: ObservableObject {
     }
 
     func runMigration(recover: Bool) async {
-        guard !busy, !fixtureMode, recover || (!migrationBlocked && checkout != nil) else { return }
+        guard !busy, !contactsLoading, !fixtureMode, recover || (!migrationBlocked && checkout != nil) else { return }
         guard let resources = Bundle.main.resourceURL else { migrationMessage = "Bundled runtime is unavailable."; return }
         busy = true
         migrationMessage = nil
@@ -339,7 +432,7 @@ final class AppModel: ObservableObject {
     }
 
     func prepareRuntimeUpdate() async -> Bool {
-        guard !busy, !fixtureMode, !migrationBlocked, let checkout,
+        guard !busy, !contactsLoading, !fixtureMode, !migrationBlocked, let checkout,
               LaunchctlClient(checkout: checkout).isManaged,
               let resources = Bundle.main.resourceURL else { return false }
         busy = true
@@ -364,7 +457,7 @@ final class AppModel: ObservableObject {
     }
 
     func runRuntimeUpdate(recover: Bool) async {
-        guard !busy, !fixtureMode, recover || (!migrationBlocked && runtimePreview != nil),
+        guard !busy, !contactsLoading, !fixtureMode, recover || (!migrationBlocked && runtimePreview != nil),
               let resources = Bundle.main.resourceURL else { return }
         busy = true
         migrationMessage = nil
@@ -400,6 +493,7 @@ final class AppModel: ObservableObject {
         }
         runtimePreview = nil
         busy = false
+        contactsRefreshedAt = nil
         await refresh()
     }
 }
@@ -448,16 +542,23 @@ struct MainView: View {
                 Text("FIXTURE MODE — simulated probes; not live monitoring")
                     .frame(maxWidth: .infinity).padding(6).background(.orange.opacity(0.25))
             }
+            if model.discoveryActive {
+                Text("Contact discovery is active — titles and conversation tags may be stored locally.")
+                    .frame(maxWidth: .infinity).padding(6).background(.yellow.opacity(0.25))
+            } else if model.discoveryUnavailable {
+                Text("Discovery status is unavailable; discovery may still be active.")
+                    .frame(maxWidth: .infinity).padding(6).background(.orange.opacity(0.25))
+            }
             if let message = model.migrationMessage {
                 HStack {
                     Text(message)
                     if model.migrationBlocked {
                         if model.runtimeRecovery {
                             Button("Recover runtime update") { Task { await model.runRuntimeUpdate(recover: true) } }
-                                .disabled(model.busy || model.fixtureMode)
+                                .disabled(model.busy || model.contactsLoading || model.fixtureMode)
                         } else {
                             Button("Recover migration") { Task { await model.runMigration(recover: true) } }
-                                .disabled(model.busy || model.fixtureMode)
+                                .disabled(model.busy || model.contactsLoading || model.fixtureMode)
                         }
                     }
                 }.frame(maxWidth: .infinity).padding(8).background(.orange.opacity(0.25))
@@ -481,6 +582,7 @@ struct MainView: View {
                         case .history: HistoryView()
                         case .diagnostics: DiagnosticsView()
                         case .settings: SettingsView()
+                        case .contacts: ContactsView()
                         default: DashboardView()
                         }
                     }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -496,7 +598,7 @@ struct MainView: View {
 }
 
 enum SectionID: String, CaseIterable, Identifiable {
-    case dashboard, history, diagnostics, settings
+    case dashboard, history, contacts, diagnostics, settings
     var id: String { rawValue }
     var title: String { rawValue.capitalized }
 }
@@ -543,7 +645,7 @@ struct DashboardView: View {
                     SignalRow(title: "Automatic recovery", signal: status.recovery)
                     Divider()
                     Text("Signed in: Unknown   •   Event delivery: Unverified")
-                    Text("Target configured: \(status.targetConfigured.map { $0 ? "Yes" : "No" } ?? "Unknown")")
+                    Text("\(model.selectedContactName) configured: \(status.targetConfigured.map { $0 ? "Yes" : "No" } ?? "Unknown")")
                     Text("Active gap: \(status.gapDuration == nil ? "None reported" : "\(durationText(status.gapDuration)) — \(status.gapReason)")")
                     Text("Last healthy: \(dateText(status.lastHealthyAt))")
                     Text("Last gap duration: \(durationText(status.lastGapDuration))")
@@ -578,11 +680,12 @@ struct HistoryView: View {
             .onChange(of: model.newestFirst) { Task { await model.refresh() } }
             if let error = model.historyError { Text(error).foregroundStyle(.red) }
             if let history = model.history {
+                if history.contactLabelsUnavailable { Text("Local contact labels could not be read.").foregroundStyle(.orange) }
                 List {
                     Section("Events (up to 500)") {
                         ForEach(history.events) { row in
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("\(row.type.label) • \(row.isTarget ? "Target" : "Other or unconfirmed")").bold()
+                                Text("\(row.type.label) • \(row.isTarget ? (row.contactLabel ?? "Target") : "Other or unconfirmed")").bold()
                                 Text("\(dateText(row.observedAt)) • Processed: Unknown").foregroundStyle(.secondary)
                                 Text(row.automation.isEmpty ? "Automation: none recorded" : row.automation.joined(separator: " • "))
                             }.padding(.vertical, 3)
@@ -647,11 +750,11 @@ struct DiagnosticsView: View {
                 } else {
                     Button("Choose another checkout…") { model.chooseCheckout() }.disabled(model.busy || model.migrationBlocked)
                     if let checkout = model.checkout, !LaunchctlClient(checkout: checkout).isManaged {
-                        Button("Move to managed runtime…") { showMigration = true }.disabled(model.busy || model.migrationBlocked)
+                        Button("Move to managed runtime…") { showMigration = true }.disabled(model.busy || model.contactsLoading || model.migrationBlocked)
                     } else if model.checkout != nil {
                         Button("Preview runtime update…") {
                             Task { if await model.prepareRuntimeUpdate() { showRuntimeUpdate = true } }
-                        }.disabled(model.busy || model.migrationBlocked)
+                        }.disabled(model.busy || model.contactsLoading || model.migrationBlocked)
                     }
                 }
                 Text("Actions only control the existing LaunchAgents.").foregroundStyle(.secondary)
@@ -669,7 +772,7 @@ struct DiagnosticsView: View {
                     Button("Migrate") {
                         showMigration = false
                         Task { await model.runMigration(recover: false) }
-                    }.disabled(model.busy || model.migrationBlocked || model.fixtureMode)
+                    }.disabled(model.busy || model.contactsLoading || model.migrationBlocked || model.fixtureMode)
                 }
                 if model.fixtureMode { Text("Fixture mode: migration is disabled.").foregroundStyle(.secondary) }
             }.padding(24).frame(width: 600)
@@ -682,6 +785,7 @@ struct DiagnosticsView: View {
                     Text("Node: \(preview.oldNode) → \(preview.newNode)")
                     Text("Backend: \(preview.oldBundle.prefix(12)) → \(preview.newBundle.prefix(12))")
                     Text("History schema: \(preview.originalSchema) → \(preview.targetSchema)")
+                    Text("Contacts schema: \(preview.originalContactsSchema.map(String.init) ?? "not created") → \(preview.targetContactsSchema.map(String.init) ?? "not supported")")
                     Text("Runtime files changed: \(preview.changedFiles.isEmpty ? "none" : preview.changedFiles.joined(separator: ", "))")
                     Text("The previous runtime and agent files and a private, SQLite-consistent history backup are retained. The existing two agents are restarted and checked; failures trigger recovery.")
                     HStack {
@@ -689,7 +793,7 @@ struct DiagnosticsView: View {
                         Button("Update") {
                             showRuntimeUpdate = false
                             Task { await model.runRuntimeUpdate(recover: false) }
-                        }.disabled(model.busy || model.migrationBlocked)
+                        }.disabled(model.busy || model.contactsLoading || model.migrationBlocked)
                     }
                 }.padding(24).frame(width: 600)
             }

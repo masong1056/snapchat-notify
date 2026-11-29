@@ -5,6 +5,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const readline = require("node:readline");
 const { EVENT_TYPES, UUID, historyAccepts } = require("./config");
+const { shape } = require("./lib");
 
 const HEALTH = new Set(["cdp-connected", "target-attached", "hook-installed", "hook-unavailable",
   "hook-install-failed", "invalid-cdp-message", "target-error", "target-scan-failed",
@@ -126,7 +127,7 @@ class History {
   }
 
   list(limit = 100) {
-    const events = this.db.prepare("SELECT 'event' AS record_type, observed_at, event_type, is_target, identity_basis, confidence, hook, nonce, contact_uuid FROM events ORDER BY observed_at DESC LIMIT ?").all(limit);
+    const events = this.db.prepare("SELECT 'event' AS record_type, 'cdp-notification' AS source, observed_at, event_type, is_target, identity_basis, confidence, hook, nonce, contact_uuid FROM events ORDER BY observed_at DESC LIMIT ?").all(limit);
     const health = this.db.prepare("SELECT 'health' AS record_type, observed_at, health, target_type, id, state, reason, transition, gap_duration_ms, duration_ms, exit_code FROM health ORDER BY observed_at DESC LIMIT ?").all(limit);
     const triggers = this.db.prepare("SELECT 'trigger' AS record_type, observed_at, event_type, nonce, attempt_id, trigger_kind, status, exit_code, duration_ms FROM triggers ORDER BY observed_at DESC LIMIT ?").all(limit);
     return [...events.map((event) => ({ ...event, is_target: Boolean(event.is_target) })), ...health, ...triggers]
@@ -156,10 +157,18 @@ async function importJsonl(history, filename, config) {
 
 function toCsv(records) {
   const fields = ["record_type", "observed_at", "event_type", "is_target", "identity_basis", "confidence",
-    "hook", "nonce", "contact_uuid", "health", "target_type", "id", "attempt_id", "trigger_kind",
+    "hook", "health", "target_type", "trigger_kind",
     "status", "exit_code", "duration_ms", "state", "reason", "transition", "gap_duration_ms"];
   const cell = (value) => `"${String(value ?? "").replace(/"/g, '""')}"`;
   return `${fields.join(",")}\n${records.map((record) => fields.map((field) => cell(record[field])).join(",")).join("\n")}\n`;
 }
 
-module.exports = { History, sanitized, importJsonl, toCsv };
+function publicRecord(record) {
+  const safe = sanitized(record);
+  if (!safe) throw new Error("Local history contains an invalid record.");
+  const { nonce, contact_uuid, attempt_id, id, ...output } = safe;
+  if (record.record_type === "event" && record.shape) output.shape = shape(record);
+  return output;
+}
+
+module.exports = { History, sanitized, importJsonl, toCsv, publicRecord };

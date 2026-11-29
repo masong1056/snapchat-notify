@@ -108,6 +108,33 @@ final class MigrationTests: XCTestCase {
         XCTAssertThrowsError(try client.verifyExecution())
         XCTAssertNoThrow(try AgentController(client: client, verifyWatcher: {}).stop())
     }
+    func testMigrationBacksUpPrivateContactsWithoutChangingTheSource() throws {
+        let f = try fixture()
+        let original = f.source.appendingPathComponent("helper/data/contacts.sqlite")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(original.path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, """
+            CREATE TABLE contacts(handle TEXT, candidate TEXT, nickname TEXT);
+            CREATE TABLE observations(handle TEXT, name TEXT);
+            CREATE TABLE event_labels(nonce TEXT, name TEXT);
+            INSERT INTO contacts VALUES('private-handle','private-tag','Private name');
+            INSERT INTO observations VALUES('private-handle','Private title');
+            """, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        let before = try Data(contentsOf: original)
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        XCTAssertEqual(try Data(contentsOf: original), before)
+        let copy = migration.destination.appendingPathComponent("helper/data/contacts.sqlite")
+        XCTAssertEqual(sqlite3_open_v2(copy.path, &db, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        var statement: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT count(*) FROM observations", -1, &statement, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_column_int(statement, 0), 1)
+        sqlite3_finalize(statement)
+        sqlite3_close(db)
+        XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: copy.path)[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+    }
     func testFailedValidationRollsBackWithoutLosingOriginal() throws {
         let f = try fixture()
         let service = service(f, validate: { _, helper, _ in
@@ -387,6 +414,75 @@ final class MigrationTests: XCTestCase {
         sqlite3_finalize(statement)
         sqlite3_close(db)
         XCTAssertNoThrow(try LaunchctlClient(checkout: migration.destination, home: f.home, runner: f.runner).verifyExecution())
+        XCTAssertEqual(f.runner.loaded.count, 2)
+    }
+    func testRuntimeUpdateRestoresContactsOnSchemaChange() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        let file = migration.destination.appendingPathComponent("helper/data/contacts.sqlite")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(file.path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, """
+            CREATE TABLE contacts(handle TEXT, candidate TEXT, nickname TEXT);
+            CREATE TABLE observations(handle TEXT, name TEXT);
+            CREATE TABLE event_labels(nonce TEXT, name TEXT);
+            INSERT INTO contacts VALUES('private-handle','private-tag','Original name');
+            PRAGMA user_version=1;
+            """, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        let next = try updatedBundle(f)
+        let manifest = next.appendingPathComponent("manifest.json")
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+        object["contactsSchema"] = 2
+        try JSONSerialization.data(withJSONObject: object).write(to: manifest)
+        var first = true
+        let update = updater(f, started: { _,_,_ in
+            if first {
+                first = false
+                XCTAssertEqual(sqlite3_open(file.path, &db), SQLITE_OK)
+                XCTAssertEqual(sqlite3_exec(db, "UPDATE contacts SET nickname='Changed'; PRAGMA user_version=2;", nil, nil, nil), SQLITE_OK)
+                sqlite3_close(db)
+                throw MigrationError.failed("simulated failure")
+            }
+        })
+        let preview = try update.preview(bundled: next)
+        XCTAssertEqual(preview.originalContactsSchema, 1)
+        XCTAssertThrowsError(try update.update(bundled: next, approved: preview))
+        XCTAssertEqual(try update.journal()?.state, "rolled_back")
+        XCTAssertEqual(sqlite3_open_v2(file.path, &db, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        var statement: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT nickname FROM contacts", -1, &statement, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+        XCTAssertEqual(String(cString: sqlite3_column_text(statement, 0)), "Original name")
+        sqlite3_finalize(statement)
+        sqlite3_close(db)
+        XCTAssertEqual(f.runner.loaded.count, 2)
+    }
+    func testRuntimeUpdateRejectsUnmigratedContactsSchema() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        let file = migration.destination.appendingPathComponent("helper/data/contacts.sqlite")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(file.path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, """
+            CREATE TABLE contacts(handle TEXT);
+            CREATE TABLE observations(handle TEXT);
+            CREATE TABLE event_labels(handle TEXT);
+            PRAGMA user_version=1;
+            """, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        let next = try updatedBundle(f)
+        let manifest = next.appendingPathComponent("manifest.json")
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+        object["contactsSchema"] = 2
+        try JSONSerialization.data(withJSONObject: object).write(to: manifest)
+        let update = updater(f)
+        XCTAssertThrowsError(try update.update(bundled: next, approved: update.preview(bundled: next))) {
+            XCTAssertTrue($0.localizedDescription.contains("contacts schema"))
+        }
+        XCTAssertEqual(try update.journal()?.state, "rolled_back")
         XCTAssertEqual(f.runner.loaded.count, 2)
     }
     func testRuntimeUpdateRecoveryRetriesAfterInterruptedRollback() throws {

@@ -124,10 +124,12 @@ public struct MigrationService {
         object["EnvironmentVariables"] = environment
         return try PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0)
     }
-    private let copiedNames = ["events.jsonl", "raw.jsonl", "monitor-state.json", "trigger-state.json", "config.json.bak",
+    private let copiedNames = ["events.jsonl", "raw.jsonl", "monitor-state.json", "trigger-state.json", "config.json.bak", "contacts-discovery.json",
                                "agent-logs", "agent-logs/chrome.log", "agent-logs/chrome.log.1",
                                "agent-logs/watcher.log", "agent-logs/watcher.log.1"]
-    private let ignoredNames = ["agents.json", "history.sqlite", "history.sqlite-wal", "history.sqlite-shm", "watch.lock", "watch.lock.reclaim"]
+    private let ignoredNames = ["agents.json", "history.sqlite", "history.sqlite-wal", "history.sqlite-shm", "history.sqlite-journal",
+                                "contacts.sqlite", "contacts.sqlite-wal", "contacts.sqlite-shm", "contacts.sqlite-journal",
+                                "watch.lock", "watch.lock.reclaim"]
     private func checkData(from source: URL) throws {
         let directory = source.appendingPathComponent("helper/data").resolvingSymlinksInPath()
         guard let enumerator = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil) else {
@@ -177,6 +179,13 @@ public struct MigrationService {
         }
         try HistoryBackup().copy(from: sourceData.appendingPathComponent("history.sqlite"),
                                  to: data.appendingPathComponent("history.sqlite"))
+        let contacts = sourceData.appendingPathComponent("contacts.sqlite")
+        if fm.fileExists(atPath: contacts.path) {
+            try HistoryBackup().copy(from: contacts, to: data.appendingPathComponent("contacts.sqlite"),
+                                     tables: ["contacts", "observations", "event_labels"])
+        } else if ["-wal", "-shm", "-journal"].contains(where: { fm.fileExists(atPath: contacts.path + $0) }) {
+            throw MigrationError.failed("Contact database sidecars exist without their database; nothing was omitted.")
+        }
     }
 
     public func migrate(source: URL, bundled: URL) throws {

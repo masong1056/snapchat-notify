@@ -22,12 +22,15 @@ public enum HistoryBackupError: LocalizedError {
 
 public struct HistoryBackup {
     public init() {}
-    public func copy(from source: URL, to destination: URL) throws {
+    public func copy(from source: URL, to destination: URL, tables: [String] = ["events", "health", "triggers"]) throws {
+        guard !tables.isEmpty, tables.allSatisfy({ ["events", "health", "triggers", "contacts", "observations", "event_labels"].contains($0) }) else {
+            throw HistoryBackupError.verification("table-list")
+        }
         let directory = destination.deletingLastPathComponent().appendingPathComponent(".history-snapshot")
         guard mkdir(directory.path, 0o700) == 0 else { throw HistoryBackupError.snapshot("create") }
         do {
             try copySnapshot(from: source, to: directory)
-            try backup(from: directory.appendingPathComponent("history.sqlite"), to: destination)
+            try backup(from: directory.appendingPathComponent("history.sqlite"), to: destination, tables: tables)
         } catch {
             do { try cleanupSnapshot(in: destination.deletingLastPathComponent()) }
             catch { throw HistoryBackupError.snapshot("cleanup") }
@@ -65,12 +68,15 @@ public struct HistoryBackup {
         catch { throw HistoryBackupError.snapshot("cleanup") }
     }
 
-    public func restore(from backup: URL, to destination: URL) throws {
+    public func restore(from backup: URL, to destination: URL, tables: [String] = ["events", "health", "triggers"]) throws {
+        guard !tables.isEmpty, tables.allSatisfy({ ["events", "health", "triggers", "contacts", "observations", "event_labels"].contains($0) }) else {
+            throw HistoryBackupError.verification("table-list")
+        }
         var sourceInfo = stat()
         guard lstat(backup.path, &sourceInfo) == 0, (sourceInfo.st_mode & S_IFMT) == S_IFREG else {
             throw HistoryBackupError.sourceFile
         }
-        try self.backup(from: backup, to: destination, replacing: true)
+        try self.backup(from: backup, to: destination, replacing: true, tables: tables)
     }
 
     public func schemaVersion(ofPrivateCopy database: URL) throws -> Int32 {
@@ -102,6 +108,7 @@ public struct HistoryBackup {
     private func copySnapshot(from source: URL, to directory: URL) throws {
         let fm = FileManager.default
         let wal = URL(fileURLWithPath: source.path + "-wal")
+        let journal = URL(fileURLWithPath: source.path + "-journal")
         func metadata(_ file: URL, required: Bool) throws -> stat? {
             var value = stat()
             if lstat(file.path, &value) != 0 {
@@ -120,9 +127,12 @@ public struct HistoryBackup {
         }
         let original = try metadata(source, required: true)!
         let originalWAL = try metadata(wal, required: false)
-        let sources = originalWAL == nil ? [source] : [source, wal]
-        for file in sources {
-            let target = directory.appendingPathComponent(file == source ? "history.sqlite" : "history.sqlite-wal")
+        let originalJournal = try metadata(journal, required: false)
+        var sources = [(source, "history.sqlite")]
+        if originalWAL != nil { sources.append((wal, "history.sqlite-wal")) }
+        if originalJournal != nil { sources.append((journal, "history.sqlite-journal")) }
+        for (file, filename) in sources {
+            let target = directory.appendingPathComponent(filename)
             do {
                 try fm.copyItem(at: file, to: target)
                 try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
@@ -137,13 +147,16 @@ public struct HistoryBackup {
                 before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec
         }
         let finalWAL = try metadata(wal, required: false)
+        let finalJournal = try metadata(journal, required: false)
         guard unchanged(original, try metadata(source, required: true)),
-              (originalWAL == nil && finalWAL == nil) || (originalWAL.map { unchanged($0, finalWAL) } ?? false) else {
+              (originalWAL == nil && finalWAL == nil) || (originalWAL.map { unchanged($0, finalWAL) } ?? false),
+              (originalJournal == nil && finalJournal == nil) || (originalJournal.map { unchanged($0, finalJournal) } ?? false) else {
             throw HistoryBackupError.snapshot("source-changed")
         }
     }
 
-    private func backup(from source: URL, to destination: URL, replacing: Bool = false) throws {
+    private func backup(from source: URL, to destination: URL, replacing: Bool = false,
+                        tables: [String] = ["events", "health", "triggers"]) throws {
         let flags = replacing ? O_RDWR | O_NOFOLLOW : O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW
         let fd = open(destination.path, flags, 0o600)
         guard fd >= 0 else { throw HistoryBackupError.createFile(errno) }
@@ -178,7 +191,7 @@ public struct HistoryBackup {
             return String(cString: value)
         }
         var counts: [String: String] = [:]
-        for table in ["events", "health", "triggers"] {
+        for table in tables {
             counts[table] = try scalar(src, "SELECT count(*) FROM \(table)", "source-count-\(table)")
         }
         guard let backup = sqlite3_backup_init(dst, "main", src, "main") else {
@@ -191,7 +204,7 @@ public struct HistoryBackup {
         guard try scalar(dst, "PRAGMA integrity_check", "integrity-check") == "ok" else {
             throw HistoryBackupError.verification("integrity-check")
         }
-        for table in ["events", "health", "triggers"] {
+        for table in tables {
             guard try scalar(dst, "SELECT count(*) FROM \(table)", "destination-count-\(table)") == counts[table] else {
                 throw HistoryBackupError.verification("row-count-\(table)")
             }

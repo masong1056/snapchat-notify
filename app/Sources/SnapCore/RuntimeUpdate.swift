@@ -10,6 +10,8 @@ public struct RuntimeUpdatePreview {
     public let changedFiles: [String]
     public let originalSchema: Int
     public let targetSchema: Int
+    public let originalContactsSchema: Int?
+    public let targetContactsSchema: Int?
     fileprivate let oldRuntimeHash: String
     fileprivate let newRuntimeHash: String
 }
@@ -27,6 +29,8 @@ public struct RuntimeUpdateJournal: Codable {
     public let targetSchema: Int
     public var originalSchema: Int?
     public var historyHash: String?
+    public var originalContactsSchema: Int? = nil
+    public var contactsHash: String? = nil
     public var state: String
 }
 
@@ -63,6 +67,7 @@ public struct RuntimeUpdateService {
     private var journalFile: URL { root.appendingPathComponent("runtime-update.json") }
     private var ownership: URL { data.appendingPathComponent("agents.json") }
     private var history: URL { data.appendingPathComponent("history.sqlite") }
+    private var contactsDatabase: URL { data.appendingPathComponent("contacts.sqlite") }
     private func stage(_ id: String) -> URL { root.appendingPathComponent(".runtime-update-\(id)") }
     private func plist(_ agent: Agent) -> URL { home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist") }
     private func client() -> LaunchctlClient { LaunchctlClient(checkout: root, home: home, runner: runner) }
@@ -137,7 +142,9 @@ public struct RuntimeUpdateService {
               value.oldAgentHashes.values.allSatisfy(validHash), value.newAgentHashes.values.allSatisfy(validHash),
               value.oldAgentModes.values.allSatisfy({ $0 <= 0o777 }), value.targetSchema >= 0,
               (value.originalSchema == nil && value.historyHash == nil) ||
-                (value.originalSchema != nil && value.originalSchema! >= 0 && value.historyHash.map(validHash) == true) else {
+                (value.originalSchema != nil && value.originalSchema! >= 0 && value.historyHash.map(validHash) == true),
+              (value.originalContactsSchema == nil && value.contactsHash == nil) ||
+                (value.originalContactsSchema != nil && value.originalContactsSchema! >= 0 && value.contactsHash.map(validHash) == true) else {
             throw MigrationError.recovery("Runtime update journal is invalid. No agents were changed.")
         }
         return value
@@ -159,14 +166,25 @@ public struct RuntimeUpdateService {
         guard let schema = next.historySchema, schema >= 0 else {
             throw MigrationError.refused("The bundled runtime does not declare its history schema.")
         }
+        guard next.contactsSchema.map({ $0 >= 0 }) ?? true else {
+            throw MigrationError.refused("The bundled contacts schema is invalid.")
+        }
         let files = Set(current.files.keys).union(next.files.keys).filter { current.files[$0] != next.files[$0] }.sorted()
         let oldHash = digest(try read(runtime.appendingPathComponent("manifest.json")))
         let newHash = digest(try read(bundled.appendingPathComponent("manifest.json")))
         guard oldHash != newHash else { throw MigrationError.refused("The managed runtime already matches the bundled runtime.") }
         let currentSchema = Int(try HistoryBackup().schemaVersionOfLiveDatabase(history))
+        let currentContactsSchema = FileManager.default.fileExists(atPath: contactsDatabase.path)
+            ? Int(try HistoryBackup().schemaVersionOfLiveDatabase(contactsDatabase)) : nil
+        if let currentContactsSchema {
+            guard let nextSchema = next.contactsSchema, nextSchema >= currentContactsSchema else {
+                throw MigrationError.refused("The bundled runtime does not support the installed contacts schema.")
+            }
+        }
         return RuntimeUpdatePreview(oldNode: current.nodeVersion, newNode: next.nodeVersion,
             oldBundle: current.bundle, newBundle: next.bundle, changedFiles: files, originalSchema: currentSchema,
-            targetSchema: schema, oldRuntimeHash: oldHash, newRuntimeHash: newHash)
+            targetSchema: schema, originalContactsSchema: currentContactsSchema, targetContactsSchema: next.contactsSchema,
+            oldRuntimeHash: oldHash, newRuntimeHash: newHash)
     }
 
     public func update(bundled: URL, approved: RuntimeUpdatePreview) throws {
@@ -178,6 +196,10 @@ public struct RuntimeUpdateService {
         guard preview.oldRuntimeHash == approved.oldRuntimeHash, preview.newRuntimeHash == approved.newRuntimeHash,
               preview.originalSchema == approved.originalSchema, preview.targetSchema == approved.targetSchema else {
             throw MigrationError.refused("The runtime or history schema changed since the preview; review the update again.")
+        }
+        guard preview.originalContactsSchema == approved.originalContactsSchema,
+              preview.targetContactsSchema == approved.targetContactsSchema else {
+            throw MigrationError.refused("The contacts schema changed since the preview; review the update again.")
         }
         try requireHealthy(root)
         let oldConfig = try read(root.appendingPathComponent("helper/config.json"))
@@ -247,6 +269,20 @@ public struct RuntimeUpdateService {
                 throw MigrationError.failed("The history schema changed after the preview.")
             }
             journal.historyHash = try digestFile(backup)
+            let contactsExist = fm.fileExists(atPath: contactsDatabase.path)
+            guard contactsExist == (preview.originalContactsSchema != nil) else {
+                throw MigrationError.failed("The contact database changed after the preview.")
+            }
+            if contactsExist {
+                let contactsBackup = work.appendingPathComponent("contacts.sqlite")
+                try HistoryBackup().copy(from: contactsDatabase, to: contactsBackup,
+                                         tables: ["contacts", "observations", "event_labels"])
+                journal.originalContactsSchema = Int(try HistoryBackup().schemaVersion(ofPrivateCopy: contactsBackup))
+                guard journal.originalContactsSchema == preview.originalContactsSchema else {
+                    throw MigrationError.failed("The contacts schema changed after the preview.")
+                }
+                journal.contactsHash = try digestFile(contactsBackup)
+            }
             try save(journal)
             try checkpoint("history")
             phase = "swapping runtime"
@@ -283,6 +319,14 @@ public struct RuntimeUpdateService {
             try requireHealthy(root)
             guard Int(try HistoryBackup().schemaVersionOfLiveDatabase(history)) == preview.targetSchema else {
                 throw MigrationError.failed("The updated history schema does not match the reviewed version.")
+            }
+            if fm.fileExists(atPath: contactsDatabase.path) {
+                guard let targetSchema = preview.targetContactsSchema,
+                      Int(try HistoryBackup().schemaVersionOfLiveDatabase(contactsDatabase)) == targetSchema else {
+                    throw MigrationError.failed("The updated contacts schema does not match the reviewed version.")
+                }
+            } else if preview.originalContactsSchema != nil {
+                throw MigrationError.failed("The updated contacts database is unavailable.")
             }
             try checkpoint("healthy")
             journal.state = "complete"
@@ -361,6 +405,20 @@ public struct RuntimeUpdateService {
             let backup = work.appendingPathComponent("history.sqlite")
             guard try digestFile(backup) == historyHash else {
                 throw MigrationError.recovery("The private history backup changed; recovery stopped.")
+            }
+            if let oldSchema = journal.originalContactsSchema, let contactsHash = journal.contactsHash {
+                let backup = work.appendingPathComponent("contacts.sqlite")
+                guard try digestFile(backup) == contactsHash else {
+                    throw MigrationError.recovery("The private contacts backup changed; recovery stopped.")
+                }
+                try HistoryBackup().cleanupSnapshot(in: work)
+                let current = work.appendingPathComponent("contacts-before-rollback-\(UUID().uuidString).sqlite")
+                try HistoryBackup().copy(from: contactsDatabase, to: current,
+                                         tables: ["contacts", "observations", "event_labels"])
+                if Int(try HistoryBackup().schemaVersion(ofPrivateCopy: current)) != oldSchema {
+                    try HistoryBackup().restore(from: backup, to: contactsDatabase,
+                                                tables: ["contacts", "observations", "event_labels"])
+                }
             }
             try HistoryBackup().cleanupSnapshot(in: work)
             let current = work.appendingPathComponent("history-before-rollback-\(UUID().uuidString).sqlite")

@@ -199,6 +199,7 @@ test("pipeline writes event before action and persists failed trigger outcome", 
   const dir = temporary(t);
   const config = validateConfig({ targetUuid: uuid, confirmedTargetUuid: uuid,
     trigger: { enabled: true, dryRun: false, script: "/tmp/example.sh", cooldownSeconds: 0 } });
+
   const log = path.join(dir, "events.jsonl");
   let callback;
   const pipeline = new Pipeline({ config, log, rawLog: path.join(dir, "raw.jsonl"),
@@ -221,6 +222,26 @@ test("pipeline writes event before action and persists failed trigger outcome", 
   assert.equal(typeof failure.duration_ms, "number");
 });
 
+test("target action starts before a failing contact label write", { skip: !sqlite }, async (t) => {
+  const dir = temporary(t);
+  const config = validateConfig({ targetUuid: uuid, confirmedTargetUuid: uuid,
+    trigger: { enabled: true, dryRun: false, script: "/tmp/example.sh", cooldownSeconds: 0 } });
+  const order = [];
+  let callback;
+  const pipeline = new Pipeline({ config, log: path.join(dir, "events.jsonl"), rawLog: path.join(dir, "raw.jsonl"),
+    database: path.join(dir, "history.sqlite"), stateFile: path.join(dir, "state.json"),
+    labelEvent: () => { order.push("label"); throw new Error("private contact data"); },
+    execute: (file, args, options, done) => {
+      order.push("action");
+      callback = done;
+      return { stdin: null };
+    } });
+  pipeline.record(event());
+  assert.deepEqual(order, ["action", "label"]);
+  callback(null);
+  await pipeline.close();
+});
+
 test("trigger closes stdin so a real EOF-waiting process can finish", async (t) => {
   const dir = temporary(t);
   const output = [];
@@ -237,12 +258,12 @@ test("history and status CLI commands use existing JSONL without overwriting exp
   const dir = temporary(t);
   const helper = path.join(dir, "helper");
   fs.mkdirSync(path.join(helper, "data"), { recursive: true });
-  for (const file of ["cli.js", "lib.js", "cdp.js", "hook.js", "config.js", "history.js", "pipeline.js", "triggers.js", "agents.js", "lock.js", "monitor.js", "status-json.js", "layout.js"]) {
+  for (const file of ["cli.js", "lib.js", "cdp.js", "hook.js", "config.js", "contacts.js", "history.js", "pipeline.js", "triggers.js", "agents.js", "lock.js", "monitor.js", "status-json.js", "layout.js"]) {
     fs.copyFileSync(path.join(__dirname, "..", file), path.join(helper, file));
   }
   fs.writeFileSync(path.join(helper, "config.json"), JSON.stringify({ targetUuid: uuid }));
   const target = event();
-  const other = event({ is_target: false });
+  const other = event({ is_target: false, title: "private-name", body: "private-body" });
   fs.writeFileSync(path.join(helper, "data", "events.jsonl"), [
     { record_type: "health", observed_at: new Date().toISOString(), health: "cdp-connected" },
     target, other
@@ -252,14 +273,29 @@ test("history and status CLI commands use existing JSONL without overwriting exp
   assert.equal(JSON.parse(cli("history", "list")).filter((record) => record.record_type === "event").length, 1);
   const status = JSON.parse(cli("status"));
   assert.equal(status.connection, "down");
-  assert.equal(status.last_event.nonce, other.nonce);
+  assert.equal(status.last_event.event_type, "chat");
+  assert.equal(JSON.stringify(status).includes(other.nonce), false);
   const machine = cli("status", "--json");
   assert.equal(JSON.parse(machine).schema_version, 1);
   assert.equal(JSON.parse(machine).last_event.event_type, "chat");
   for (const secret of [uuid, target.nonce, other.nonce]) assert.equal(machine.includes(secret), false);
   const exportFile = path.join(dir, "out.csv");
+  const local = new History(path.join(helper, "data", "history.sqlite"), 30);
+  const extra = event();
+  local.insert(extra, uuid);
+  local.close();
   cli("history", "export", "csv", exportFile);
   assert.match(fs.readFileSync(exportFile, "utf8"), /record_type,observed_at/);
+  const jsonFile = path.join(dir, "out.json");
+  const logFile = path.join(dir, "out.jsonl");
+  cli("history", "export", "json", jsonFile);
+  cli("export", logFile);
+  for (const output of [cli("status"), machine, cli("tail"), cli("history", "list"),
+    fs.readFileSync(exportFile, "utf8"), fs.readFileSync(jsonFile, "utf8"), fs.readFileSync(logFile, "utf8")]) {
+    for (const secret of [uuid, target.nonce, other.nonce, extra.nonce, "private-name", "private-body"]) {
+      assert.equal(output.includes(secret), false);
+    }
+  }
   assert.throws(() => cli("history", "export", "csv", exportFile));
 });
 

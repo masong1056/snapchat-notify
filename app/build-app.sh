@@ -55,7 +55,7 @@ if (record.nodeVersion !== process.versions.node ||
 const files = ["node", "NODE-LICENSE", "node-version.json", ...fs.readdirSync(path.join(dir, "helper")).sort().map(f => `helper/${f}`)];
 const hashes = Object.fromEntries(files.map(f => [f, sha(path.join(dir, f))]));
 const bundle = crypto.createHash("sha256").update(JSON.stringify(hashes)).digest("hex");
-fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ version: 1, nodeVersion: process.version, bundle, historySchema: 2, files: hashes }, null, 2) + "\n");
+fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ version: 1, nodeVersion: process.version, bundle, historySchema: 2, contactsSchema: 1, files: hashes }, null, 2) + "\n");
 ' "$RES" "$CACHE/node-v$VERSION-darwin-arm64.tar.gz" "$CACHE/node-v$VERSION-darwin-x64.tar.gz"
 codesign --force --sign - "$APP"
 codesign --verify --deep --strict --verbose=2 "$APP"

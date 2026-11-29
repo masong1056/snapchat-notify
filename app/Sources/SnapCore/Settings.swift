@@ -16,6 +16,8 @@ public struct SettingsDraft: Equatable {
     public var alertsCooldown: String
     public var alertsTimeout: String
     public var newTarget: String?
+    public var targetHandle: String? = nil
+    public var targetLabel: String? = nil
 }
 
 public struct SettingChange {
@@ -117,6 +119,13 @@ public struct ConfigDocument {
             guard target.range(of: #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"#,
                                options: .regularExpression) != nil else { throw SettingsError.invalid("Target must be a UUID.") }
         }
+        if let handle = draft.targetHandle {
+            guard handle.range(of: "^[0-9a-f]{20}$", options: .regularExpression) != nil,
+                  let label = draft.targetLabel, !label.isEmpty, label.utf16.count <= 128,
+                  label.range(of: #"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"#, options: .regularExpression) == nil else {
+                throw SettingsError.invalid("The selected contact is invalid. Reload the contact list.")
+            }
+        }
         func allowed(_ object: [String: Any], _ keys: [String]) throws {
             guard Set(object.keys).isSubset(of: Set(keys)) else {
                 throw SettingsError.invalid("Configuration contains an unsupported field. It was preserved; update the backend before saving.")
@@ -151,7 +160,7 @@ public struct ConfigDocument {
             throw SettingsError.invalid("Configured target is invalid.")
         }
         if draft.triggerEnabled {
-            guard !selected.isEmpty, selected.lowercased() == selectedConfirmed.lowercased(),
+            guard (draft.targetHandle != nil || (!selected.isEmpty && selected.lowercased() == selectedConfirmed.lowercased())),
                   !draft.shortcut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !script.isEmpty else {
                 throw SettingsError.invalid("Enabled triggers require a confirmed target and a Shortcut or script.")
             }
@@ -177,7 +186,9 @@ public struct ConfigDocument {
         add("Alerts dry run", initial.alertsDryRun, draft.alertsDryRun, flag)
         add("Alerts cooldown", initial.alertsCooldown, draft.alertsCooldown, text)
         add("Alerts timeout", initial.alertsTimeout, draft.alertsTimeout, text)
-        if draft.newTarget != nil { result.append(SettingChange(field: "Target", oldValue: "Hidden", newValue: "Changed (hidden)")) }
+        if draft.newTarget != nil || draft.targetHandle != nil {
+            result.append(SettingChange(field: "Target", oldValue: "Current target", newValue: draft.targetLabel ?? "Changed (hidden)"))
+        }
         return result
     }
 
@@ -223,6 +234,23 @@ public struct SettingsStore {
         backup = checkout.appendingPathComponent("helper/data/config.json.bak")
     }
     public func load() throws -> ConfigDocument { try ConfigDocument(data: Data(contentsOf: config)) }
+
+    public func applySelection(document: ConfigDocument, draft: SettingsDraft,
+                               resolve: (String, String) throws -> String, pin: (String) throws -> Void,
+                               validateBackend: (URL) throws -> Bool, restart: () throws -> Void) throws {
+        var resolved = draft
+        let handle = draft.targetHandle
+        if let handle {
+            guard let label = draft.targetLabel else { throw SettingsError.invalid("The selected contact is invalid.") }
+            resolved.newTarget = try resolve(handle, label)
+            resolved.targetHandle = nil
+        }
+        try apply(document: document, draft: resolved, validateBackend: validateBackend, restart: restart)
+        if let handle {
+            do { try pin(handle) }
+            catch { throw SettingsError.applyFailed("Settings were applied, but retaining the selected contact failed. Reload contacts and rename it to keep it.") }
+        }
+    }
 
     private func writeTemporary(_ data: Data, directory: URL, mode: mode_t) throws -> URL {
         let url = directory.appendingPathComponent(".config-\(UUID().uuidString).tmp")

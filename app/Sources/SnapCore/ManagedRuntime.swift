@@ -8,6 +8,7 @@ public struct RuntimeManifest: Decodable {
     public let bundle: String
     public let files: [String: String]
     public let historySchema: Int?
+    public let contactsSchema: Int?
 }
 
 public enum RuntimeError: LocalizedError {

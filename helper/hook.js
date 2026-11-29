@@ -25,6 +25,7 @@ function installNotificationHooks() {
         }
       };
       visit(read("tag"), 0);
+      const tagUuids = [...uuids].slice(0, 50);
       visit(read("data"), 0);
       const shape = { title: { type: title === null ? "null" : typeof title } };
       if (typeof title === "string") shape.title.length = title.length;
@@ -38,7 +39,7 @@ function installNotificationHooks() {
       globalThis.__snapNotifyBinding(JSON.stringify({
         hook, title: typeof title === "string" ? title.slice(0, 512) : null,
         body: typeof body === "string" ? body.slice(0, 512) : null,
-        uuids: [...uuids].slice(0, 50), shape
+        uuids: [...uuids].slice(0, 50), tagUuids, shape
       }));
     } catch {
       try { globalThis.__snapNotifyBinding('{"kind":"hook-error"}'); } catch {}

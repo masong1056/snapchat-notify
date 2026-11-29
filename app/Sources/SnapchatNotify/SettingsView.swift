@@ -61,9 +61,6 @@ struct SettingsView: View {
     @State private var draft: SettingsDraft?
     @State private var error: String?
     @State private var showReview = false
-    @State private var showTarget = false
-    @State private var confirmTarget = false
-    @State private var targetInput = ""
 
     var body: some View {
         ScrollView {
@@ -83,12 +80,24 @@ struct SettingsView: View {
                 Form {
                     SettingsFields(draft: Binding(get: { draft! }, set: { draft = $0 }))
                     Section("Target") {
-                        Text("The target UUID is hidden.")
-                        Button("Change target…") { targetInput = ""; showTarget = true }
-                        if draft?.newTarget != nil {
-                            Text("A new target is staged.").foregroundStyle(.orange)
-                            Button("Discard target change") { draft?.newTarget = nil }
+                        Text("Identified by a conversation tag, not a verified contact ID. Group conversations may be ambiguous.")
+                            .foregroundStyle(.secondary)
+                        Picker("Choose by name", selection: Binding(
+                            get: { draft?.targetHandle ?? "" },
+                            set: { handle in
+                                draft?.targetHandle = handle.isEmpty ? nil : handle
+                                draft?.targetLabel = model.contacts?.contacts.first(where: { $0.handle == handle })?.displayName
+                            })) {
+                            Text("Keep \(model.selectedContactName)").tag("")
+                            ForEach((model.contacts?.contacts ?? []).filter { !$0.selected }) { contact in
+                                Text(contactDisplay(contact, among: model.contacts?.contacts ?? [])).tag(contact.handle)
+                            }
                         }
+                        if draft?.targetHandle != nil {
+                            Text("A new target is staged.").foregroundStyle(.orange)
+                            Button("Discard target change") { draft?.targetHandle = nil; draft?.targetLabel = nil }
+                        }
+                        Text("Nickname the current target or enable discovery in Contacts to add names.").foregroundStyle(.secondary)
                     }
                 }
                 HStack {
@@ -100,40 +109,13 @@ struct SettingsView: View {
                             else { error = nil; showReview = true }
                         } catch { self.error = error.localizedDescription }
                     }
-                }.disabled(model.busy || model.migrationBlocked)
+                }.disabled(model.busy || model.contactsLoading || model.migrationBlocked)
             } else {
                 Button("Reload settings") { load() }.disabled(model.busy)
             }
           }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: model.checkout) { load() }
-        .sheet(isPresented: $showTarget) {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Change target").font(.title2.bold())
-                Text("Paste a UUID. It is hidden here and in the review. Confirming stages it; applying will restart the watcher and may miss events.")
-                SecureField("Target UUID", text: $targetInput).textFieldStyle(.roundedBorder)
-                HStack {
-                    Button("Cancel") { targetInput = ""; showTarget = false }
-                    Button("Continue…") {
-                        let pattern = #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"#
-                        if targetInput.range(of: pattern, options: .regularExpression) == nil {
-                            error = "Target must be a UUID."
-                        } else { error = nil; confirmTarget = true }
-                    }
-                }
-                if let error { Text(error).foregroundStyle(.red) }
-            }.padding(24).frame(width: 440)
-            .alert("Confirm target change?", isPresented: $confirmTarget) {
-                Button("Stage target change") {
-                    draft?.newTarget = targetInput
-                    targetInput = ""
-                    showTarget = false
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("The UUID and its trigger confirmation will both change after you review and apply. Only choose a target you have verified.")
-            }
-        }
         .sheet(isPresented: $showReview) {
             if let document, let draft {
                 VStack(alignment: .leading, spacing: 12) {
@@ -142,7 +124,12 @@ struct SettingsView: View {
                     List(document.changes(draft), id: \.field) { change in
                         VStack(alignment: .leading) {
                             Text(change.field).bold()
-                            Text("\(change.oldValue) → \(change.newValue)").textSelection(.enabled)
+                            if change.field == "Target", let handle = draft.targetHandle,
+                               let contact = model.contacts?.contacts.first(where: { $0.handle == handle }) {
+                                Text("\(model.selectedContactName) → \(contactDisplay(contact, among: model.contacts?.contacts ?? []))")
+                            } else {
+                                Text("\(change.oldValue) → \(change.newValue)").textSelection(.enabled)
+                            }
                         }
                     }
                     HStack {
@@ -150,7 +137,7 @@ struct SettingsView: View {
                         Button("Apply") {
                             showReview = false
                             Task { if await model.applySettings(document, draft: draft) { load() } }
-                        }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)
+                        }.disabled(model.busy || model.contactsLoading || model.fixtureMode || model.migrationBlocked)
                     }
                     if model.fixtureMode { Text("Fixture mode: apply is disabled.").foregroundStyle(.secondary) }
                 }.padding(24).frame(width: 550, height: 420)

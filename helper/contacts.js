@@ -1,0 +1,213 @@
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { UUID } = require("./config");
+
+const DURATIONS = new Set([600000, 3600000, 86400000]);
+const RETENTION = 14 * 86400000;
+const uuidInText = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const handlePattern = /^[0-9a-f]{20}$/;
+const targetKeyPattern = /^name:[0-9a-f]{64}$/;
+
+function targetKey(config) {
+  if (config.targetUuid) return config.targetUuid.toLowerCase();
+  return `name:${crypto.createHash("sha256").update(config.targetName.trim().toLowerCase()).digest("hex")}`;
+}
+
+function name(value) {
+  if (typeof value !== "string") throw new Error("Invalid contact name.");
+  const result = value.trim().normalize("NFC");
+  if (!result || result.length > 128 || /[\u0000-\u001f\u007f]/u.test(result) || uuidInText.test(result)) {
+    throw new Error("Invalid contact name.");
+  }
+  return result;
+}
+
+function atomicState(filename, state) {
+  fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
+  const temporary = path.join(path.dirname(filename), `.discovery-${crypto.randomBytes(12).toString("hex")}`);
+  const fd = fs.openSync(temporary, "wx", 0o600);
+  try {
+    fs.writeFileSync(fd, `${JSON.stringify(state)}\n`);
+    fs.fsyncSync(fd);
+    fs.closeSync(fd);
+    fs.renameSync(temporary, filename);
+  } catch (error) {
+    try { fs.closeSync(fd); } catch {}
+    try { fs.unlinkSync(temporary); } catch (cleanup) { if (cleanup.code !== "ENOENT") throw cleanup; }
+    throw error;
+  }
+}
+
+function discoveryState(filename, now = Date.now()) {
+  try {
+    const info = fs.lstatSync(filename);
+    if (!info.isFile() || info.isSymbolicLink() || info.size > 1024) return null;
+    const state = JSON.parse(fs.readFileSync(filename, "utf8"));
+    if (!state || Object.keys(state).sort().join(",") !== "expires,started,version" ||
+        state.version !== 1 || !Number.isSafeInteger(state.started) || !Number.isSafeInteger(state.expires) ||
+        !DURATIONS.has(state.expires - state.started) || now < state.started || now >= state.expires) return null;
+    return state;
+  } catch (error) {
+    if (error.code === "ENOENT" || error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+function startDiscovery(filename, duration, now = Date.now()) {
+  if (!DURATIONS.has(duration) || !Number.isSafeInteger(now)) throw new Error("Invalid discovery duration.");
+  atomicState(filename, { version: 1, started: now, expires: now + duration });
+}
+
+function stopDiscovery(filename) {
+  try { fs.unlinkSync(filename); } catch (error) { if (error.code !== "ENOENT") throw error; }
+}
+
+class Contacts {
+  constructor(filename, { busyTimeout = 3000 } = {}) {
+    const { DatabaseSync } = require("node:sqlite");
+    fs.mkdirSync(path.dirname(filename), { recursive: true, mode: 0o700 });
+    const fd = fs.openSync(filename, fs.constants.O_RDWR | fs.constants.O_CREAT | fs.constants.O_NOFOLLOW, 0o600);
+    try { fs.fchmodSync(fd, 0o600); } finally { fs.closeSync(fd); }
+    this.db = new DatabaseSync(filename);
+    try {
+      if (!Number.isInteger(busyTimeout) || busyTimeout < 0 || busyTimeout > 3000) throw new Error("Invalid contacts timeout.");
+      this.db.exec(`PRAGMA busy_timeout=${busyTimeout}; PRAGMA journal_mode=DELETE; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;`);
+      if (this.db.prepare("PRAGMA user_version").get().user_version > 1) throw new Error("Unsupported contacts schema.");
+      this.db.exec(`BEGIN;
+        CREATE TABLE IF NOT EXISTS contacts (
+          handle TEXT PRIMARY KEY, candidate TEXT UNIQUE NOT NULL, nickname TEXT, pinned INTEGER NOT NULL DEFAULT 0,
+          first_seen TEXT, last_seen TEXT, seen_count INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS observations (
+          handle TEXT NOT NULL REFERENCES contacts(handle) ON DELETE CASCADE,
+          name TEXT NOT NULL, last_seen TEXT NOT NULL, seen_count INTEGER NOT NULL,
+          PRIMARY KEY(handle, name)
+        );
+        CREATE TABLE IF NOT EXISTS event_labels (
+          nonce TEXT PRIMARY KEY, handle TEXT NOT NULL REFERENCES contacts(handle) ON DELETE CASCADE,
+          name TEXT NOT NULL, observed_at TEXT NOT NULL
+        );
+        PRAGMA user_version=1;
+        COMMIT;`);
+    } catch (error) { this.db.close(); throw error; }
+  }
+  close() { this.db.close(); }
+  transaction(fn) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try { const result = fn(); this.db.exec("COMMIT"); return result; }
+    catch (error) { this.db.exec("ROLLBACK"); throw error; }
+  }
+  findOrCreate(candidate) {
+    if (typeof candidate !== "string" || (!UUID.test(candidate) && !targetKeyPattern.test(candidate))) throw new Error("Invalid contact candidate.");
+    candidate = candidate.toLowerCase();
+    let row = this.db.prepare("SELECT handle FROM contacts WHERE candidate=?").get(candidate);
+    if (!row) {
+      const handle = crypto.randomBytes(10).toString("hex");
+      this.db.prepare("INSERT INTO contacts(handle, candidate) VALUES (?, ?)").run(handle, candidate);
+      row = { handle };
+    }
+    return row.handle;
+  }
+  observe(candidate, title, now = Date.now()) {
+    const observed = name(title);
+    const stamp = new Date(now).toISOString();
+    this.transaction(() => {
+      const handle = this.findOrCreate(candidate);
+      this.db.prepare(`UPDATE contacts SET first_seen=COALESCE(first_seen, ?), last_seen=?, seen_count=seen_count+1
+        WHERE handle=?`).run(stamp, stamp, handle);
+      this.db.prepare(`INSERT INTO observations(handle,name,last_seen,seen_count) VALUES(?,?,?,1)
+        ON CONFLICT(handle,name) DO UPDATE SET last_seen=excluded.last_seen, seen_count=seen_count+1`)
+        .run(handle, observed, stamp);
+    });
+  }
+  nicknameCurrent(candidate, nickname) {
+    const label = name(nickname);
+    this.transaction(() => {
+      const handle = this.findOrCreate(candidate);
+      this.db.prepare("UPDATE contacts SET nickname=?, pinned=1 WHERE handle=?").run(label, handle);
+    });
+  }
+  rename(handle, nickname) {
+    if (!handlePattern.test(handle)) throw new Error("Invalid contact handle.");
+    const result = this.db.prepare("UPDATE contacts SET nickname=?, pinned=1 WHERE handle=?").run(name(nickname), handle);
+    if (result.changes !== 1) throw new Error("Contact no longer exists.");
+  }
+  pin(handle) {
+    if (!handlePattern.test(handle)) throw new Error("Invalid contact handle.");
+    if (this.db.prepare("UPDATE contacts SET pinned=1 WHERE handle=?").run(handle).changes !== 1) {
+      throw new Error("Contact no longer exists.");
+    }
+  }
+  prune(target, now = Date.now(), historyRetentionDays = 30) {
+    const cutoff = new Date(now - RETENTION).toISOString();
+    this.db.prepare(`DELETE FROM contacts WHERE pinned=0 AND nickname IS NULL AND candidate<>? AND last_seen<?`)
+      .run(typeof target === "string" ? target.toLowerCase() : "", cutoff);
+    this.db.prepare("DELETE FROM event_labels WHERE observed_at<?")
+      .run(new Date(now - historyRetentionDays * 86400000).toISOString());
+  }
+  labelEvent(candidate, record) {
+    if ((!UUID.test(candidate) && !targetKeyPattern.test(candidate)) || !UUID.test(record.nonce) || typeof record.observed_at !== "string") return;
+    this.db.prepare(`INSERT OR IGNORE INTO event_labels(nonce,handle,name,observed_at)
+      SELECT ?, c.handle, COALESCE(c.nickname,
+        (SELECT name FROM observations o WHERE o.handle=c.handle ORDER BY last_seen DESC, name LIMIT 1)), ?
+      FROM contacts c WHERE c.candidate=? AND (c.nickname IS NOT NULL OR EXISTS
+        (SELECT 1 FROM observations o WHERE o.handle=c.handle))`).run(record.nonce, record.observed_at, candidate.toLowerCase());
+  }
+  forget(handle) {
+    if (!handlePattern.test(handle)) throw new Error("Invalid contact handle.");
+    const result = this.db.prepare("DELETE FROM contacts WHERE handle=?").run(handle);
+    if (result.changes !== 1) throw new Error("Contact no longer exists.");
+    this.db.exec("VACUUM");
+  }
+  forgetAll() {
+    this.db.exec("DELETE FROM contacts; VACUUM");
+  }
+  list(target, now = Date.now(), historyRetentionDays = 30) {
+    this.prune(target, now, historyRetentionDays);
+    const contacts = this.db.prepare(`SELECT handle,nickname,last_seen,seen_count,candidate=? AS selected,
+      (SELECT name FROM observations o WHERE o.handle=c.handle ORDER BY last_seen DESC, name LIMIT 1) AS observed_name,
+      (SELECT count(*) FROM observations o WHERE o.handle=c.handle) AS observed_names
+      FROM contacts c ORDER BY COALESCE(nickname, observed_name, '') COLLATE NOCASE, last_seen DESC`).all(target.toLowerCase());
+    const names = new Map();
+    const observed = this.db.prepare("SELECT handle,name FROM observations").all();
+    const observationsByName = new Map();
+    for (const item of observed) {
+      const key = item.name.normalize("NFC").toLocaleLowerCase("en-US");
+      if (!observationsByName.has(key)) observationsByName.set(key, new Set());
+      observationsByName.get(key).add(item.handle);
+    }
+    for (const contact of contacts) {
+      const display = contact.nickname || contact.observed_name || "Unnamed target";
+      const key = display.normalize("NFC").toLocaleLowerCase("en-US");
+      names.set(key, (names.get(key) || 0) + 1);
+    }
+    return contacts.map((contact) => {
+      const displayName = contact.nickname || contact.observed_name || "Unnamed target";
+      return { handle: contact.handle, displayName, lastSeen: contact.last_seen, count: contact.seen_count,
+        selected: Boolean(contact.selected), multipleNames: contact.observed_names > 1,
+        duplicateName: names.get(displayName.normalize("NFC").toLocaleLowerCase("en-US")) > 1 ||
+          observed.some((item) => item.handle === contact.handle &&
+            observationsByName.get(item.name.normalize("NFC").toLocaleLowerCase("en-US")).size > 1) };
+    });
+  }
+}
+
+function observeNotification(payload, target, contactsFile, discoveryFile, retentionDays, now = Date.now()) {
+  if (!discoveryState(discoveryFile, now)) return false;
+  try {
+    if (!Array.isArray(payload.tagUuids) || payload.tagUuids.length !== 1 ||
+        typeof payload.tagUuids[0] !== "string" || !UUID.test(payload.tagUuids[0]) ||
+        payload.tagUuids[0].toLowerCase() === target) return true;
+    let title;
+    try { title = name(payload.title); } catch { return true; }
+    const contacts = new Contacts(contactsFile, { busyTimeout: 100 });
+    try { contacts.prune(target, now, retentionDays); contacts.observe(payload.tagUuids[0], title, now); }
+    finally { contacts.close(); }
+  } catch { console.error("Contact discovery is unavailable; no contact was recorded."); }
+  return true;
+}
+
+module.exports = { Contacts, discoveryState, startDiscovery, stopDiscovery, name, observeNotification, targetKey };

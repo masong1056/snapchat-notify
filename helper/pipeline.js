@@ -7,12 +7,13 @@ const { History } = require("./history");
 const { Triggers } = require("./triggers");
 
 class Pipeline {
-  constructor({ config, log, rawLog, database, stateFile, HistoryImpl = History, execute }) {
+  constructor({ config, log, rawLog, database, stateFile, HistoryImpl = History, execute, labelEvent = () => {} }) {
     this.config = config;
     this.log = log;
     this.rawLog = rawLog;
     this.database = database;
     this.HistoryImpl = HistoryImpl;
+    this.labelEvent = labelEvent;
     this.history = null;
     this.nextRetry = 0;
     this.openHistory();
@@ -41,14 +42,21 @@ class Pipeline {
     if (record.record_type !== "event" || accepted || this.config.history.jsonlAll) appendJsonl(this.log, record);
     if (!accepted) return;
     if (!this.history && Date.now() >= this.nextRetry) this.openHistory();
+    let labelTarget = false;
     if (this.history) {
-      try { this.history.insert(record, this.config.targetUuid); } catch {
+      try {
+        const inserted = this.history.insert(record, this.config.targetUuid);
+        labelTarget = Boolean(inserted && record.record_type === "event" && record.is_target);
+      } catch {
         try { this.history.close(); } catch { console.error("Could not close SQLite history."); }
         this.history = null;
         this.failHistory();
       }
     }
     if (record.record_type === "event") this.triggers.handle(record);
+    if (labelTarget) {
+      try { this.labelEvent(record); } catch { console.error("Could not save the local contact label."); }
+    }
   }
 
   async close() {

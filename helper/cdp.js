@@ -10,10 +10,11 @@ function appPage(info) {
 }
 
 class CdpWatcher {
-  constructor({ config, options, record, onState = () => {}, fetchImpl = fetch, WebSocketImpl = WebSocket, retryDelay = 3000 }) {
+  constructor({ config, options, record, observe = () => {}, onState = () => {}, fetchImpl = fetch, WebSocketImpl = WebSocket, retryDelay = 3000 }) {
     this.config = config;
     this.options = options;
     this.record = record;
+    this.observe = observe;
     this.onState = onState;
     this.fetchImpl = fetchImpl;
     this.WebSocketImpl = WebSocketImpl;
@@ -186,9 +187,19 @@ class CdpWatcher {
           (session.type === "service_worker" && payload.hook !== "worker-show-notification")) return;
       const result = notificationRecords(payload, this.config, this.options);
       if (result) {
+        let discovering = false;
+        if (!result.record.is_target) {
+          try { discovering = this.observe(payload) === true; }
+          catch {
+            console.error("Contact discovery is unavailable; no contact was recorded.");
+            discovering = true;
+          }
+        }
         try {
-          this.record(result.record);
-          if (result.raw) this.record(result.raw, true);
+          if (!discovering) {
+            this.record(result.record);
+            if (result.raw) this.record(result.raw, true);
+          }
         } catch {
           this.failure = new Error("Cannot write local notification log.");
           this.stop();
