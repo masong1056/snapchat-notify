@@ -1,16 +1,35 @@
 import SwiftUI
 import SnapCore
 
+extension Color {
+    init(violetRGB value: UInt32) {
+        self.init(.sRGB, red: Double((value >> 16) & 0xFF) / 255,
+                  green: Double((value >> 8) & 0xFF) / 255,
+                  blue: Double(value & 0xFF) / 255, opacity: 1)
+    }
+}
+
+extension VioletPalette {
+    static func forScheme(_ scheme: ColorScheme) -> VioletPalette {
+        scheme == .dark ? .dark : .light
+    }
+}
+
 struct AppSurface<Content: View>: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @ViewBuilder var content: Content
 
     var body: some View {
+        let palette = VioletPalette.forScheme(scheme)
         content
-            .padding(18)
+            .padding(20)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                RoundedRectangle(cornerRadius: 14)
-                    .fill(Color(nsColor: .controlBackgroundColor))
+            .background(Color(violetRGB: palette.surface), in: RoundedRectangle(cornerRadius: 22))
+            .overlay {
+                RoundedRectangle(cornerRadius: 22)
+                    .strokeBorder(Color(violetRGB: contrast == .increased ? palette.controlBorder : palette.hairline),
+                                  lineWidth: contrast == .increased ? 2 : 1)
             }
     }
 }
@@ -19,45 +38,129 @@ extension OverviewTone {
     var symbol: String {
         switch self {
         case .checking: return "clock"
-        case .good: return "checkmark.circle.fill"
-        case .caution: return "exclamationmark.circle.fill"
-        case .attention: return "exclamationmark.triangle.fill"
+        case .good: return "checkmark"
+        case .caution: return "exclamationmark"
+        case .attention: return "exclamationmark.triangle"
         }
     }
-    var color: Color {
+
+    func color(in palette: VioletPalette) -> Color {
         switch self {
-        case .checking: return .secondary
-        case .good: return .green
-        case .caution, .attention: return .orange
+        case .checking: return Color(violetRGB: palette.accent)
+        case .good: return Color(violetRGB: palette.positive)
+        case .caution: return Color(violetRGB: palette.caution)
+        case .attention: return Color(violetRGB: palette.attention)
         }
     }
 }
 
+struct VioletButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isEnabled) private var enabled
+    @Environment(\.isFocused) private var focused
+    @Environment(\.colorSchemeContrast) private var contrast
+    var primary = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let palette = VioletPalette.forScheme(scheme)
+        let fill = !enabled ? palette.raised : primary ? palette.accent :
+            configuration.isPressed ? palette.selection : palette.raised
+        let foreground = !enabled ? palette.secondary : primary ? palette.onAccent : palette.text
+        let border = primary && enabled ? palette.onAccent : palette.controlBorder
+        let focus = primary && enabled ? palette.onAccent : palette.accent
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Color(violetRGB: foreground))
+            .padding(.horizontal, 15)
+            .padding(.vertical, 8)
+            .background(Color(violetRGB: fill), in: Capsule())
+            .overlay {
+                Capsule().strokeBorder(Color(violetRGB: focused ? focus : border),
+                                       lineWidth: focused || contrast == .increased ? 2 : 1)
+            }
+            .contentShape(Capsule())
+    }
+}
+
+struct VioletModeSelector: View {
+    @Environment(\.colorScheme) private var scheme
+    @Binding var selection: InterfaceMode
+
+    var body: some View {
+        let palette = VioletPalette.forScheme(scheme)
+        HStack(spacing: 2) {
+            ForEach(InterfaceMode.allCases, id: \.self) { mode in
+                Button {
+                    selection = mode
+                } label: {
+                    Text(mode.title).frame(maxWidth: .infinity)
+                }
+                .buttonStyle(VioletModeButtonStyle(selected: mode == selection))
+                .accessibilityLabel("\(mode.title) mode")
+                .accessibilityValue(mode == selection ? "Selected" : "Not selected")
+                .accessibilityAddTraits(mode == selection ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(Color(violetRGB: palette.raised), in: Capsule())
+        .overlay { Capsule().strokeBorder(Color(violetRGB: palette.controlBorder), lineWidth: 1) }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Interface mode")
+    }
+}
+
+private struct VioletModeButtonStyle: ButtonStyle {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.isFocused) private var focused
+    let selected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        let palette = VioletPalette.forScheme(scheme)
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(Color(violetRGB: selected ? palette.onAccent : palette.text))
+            .padding(.vertical, 7)
+            .background(Color(violetRGB: selected ? palette.accent :
+                                configuration.isPressed ? palette.selection : palette.raised), in: Capsule())
+            .overlay {
+                if focused {
+                    Capsule().strokeBorder(Color(violetRGB: selected ? palette.onAccent : palette.accent), lineWidth: 2)
+                }
+            }
+            .contentShape(Capsule())
+    }
+}
+
 struct StatusNotice<Actions: View>: View {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     let message: String
     @ViewBuilder var actions: Actions
 
     var body: some View {
+        let palette = VioletPalette.forScheme(scheme)
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 10) {
-                noticeLabel
-                actions
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                noticeLabel
-                HStack { actions }
-            }
+            HStack(alignment: .top, spacing: 12) { noticeLabel; actions }
+            VStack(alignment: .leading, spacing: 10) { noticeLabel; HStack { actions } }
         }
-        .padding(12)
-        .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+        .buttonStyle(VioletButtonStyle())
+        .padding(14)
+        .background(Color(violetRGB: palette.raised), in: RoundedRectangle(cornerRadius: 18))
+        .overlay {
+            RoundedRectangle(cornerRadius: 18)
+                .strokeBorder(Color(violetRGB: contrast == .increased ? palette.controlBorder : palette.hairline),
+                              lineWidth: contrast == .increased ? 2 : 1)
+        }
     }
 
     private var noticeLabel: some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
+        let palette = VioletPalette.forScheme(scheme)
+        return HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle")
+                .foregroundStyle(Color(violetRGB: palette.caution))
                 .accessibilityHidden(true)
-            Text(message).frame(maxWidth: .infinity, alignment: .leading)
+            Text(message).foregroundStyle(Color(violetRGB: palette.text))
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 }

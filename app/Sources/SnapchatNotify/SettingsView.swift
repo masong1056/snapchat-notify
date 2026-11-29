@@ -15,14 +15,16 @@ struct MonitoringControls: View {
                     Button("Restart") { restartConfirmation = true }
                 }
                 Button("Open Snapchat Web") { Task { await model.runControl("open") } }
+                    .buttonStyle(VioletButtonStyle(primary: true))
             }
         }
+        .buttonStyle(VioletButtonStyle())
         .disabled(model.busy || model.fixtureMode || model.migrationBlocked)
         .alert("Stop monitoring?", isPresented: $stopConfirmation) {
             Button("Stop monitoring", role: .destructive) { Task { await model.runControl("stop") } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Monitoring will stop for now, and activity may be missed. It resumes when you start it or sign in again.")
+            Text("Monitoring will stop for now, and activity may be missed. It resumes when you start it or sign in to this Mac again.")
         }
         .alert("Restart monitoring?", isPresented: $restartConfirmation) {
             Button("Restart") { Task { await model.runControl("restart") } }
@@ -36,6 +38,7 @@ struct MonitoringControls: View {
         Button("Stop") { stopConfirmation = true }
         Button("Restart") { restartConfirmation = true }
         Button("Open Snapchat Web") { Task { await model.runControl("open") } }
+            .buttonStyle(VioletButtonStyle(primary: true))
     }
 }
 
@@ -44,7 +47,7 @@ struct MenuMonitoringControls: View {
     var body: some View {
         Button("Start") { Task { await model.runControl("start") } }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)
         Button("Stop…") {
-            if confirm("Stop monitoring?", "Monitoring will stop for now and activity may be missed. It resumes when you start it or sign in again.", "Stop") {
+            if confirm("Stop monitoring?", "Monitoring will stop for now and activity may be missed. It resumes when you start it or sign in to this Mac again.", "Stop") {
                 Task { await model.runControl("stop") }
             }
         }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)

@@ -201,6 +201,15 @@ final class AppModel: ObservableObject {
         return Date().timeIntervalSince1970 * 1000 < expires
     }
 
+    var fixtureAppearance: ColorScheme? {
+        guard fixtureMode else { return nil }
+        switch ProcessInfo.processInfo.environment["SNAP_NOTIFY_FIXTURE_APPEARANCE"] {
+        case "light": return .light
+        case "dark": return .dark
+        default: return nil
+        }
+    }
+
     var overviewNeedsAttention: Bool {
         migrationBlocked || migrationDiagnostic != nil || runtimeDiagnostic != nil ||
             (!fixtureMode && installationMessage != nil) || operationNeedsAttention ||
@@ -525,8 +534,10 @@ struct SnapchatNotifyApp: App {
         WindowGroup("Snapchat Notify", id: "main") {
             MainView().environmentObject(model)
                 .frame(minWidth: 760, minHeight: 540)
+                .preferredColorScheme(model.fixtureAppearance)
                 .task { await model.refresh() }
         }
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("About Snapchat Notify") {
@@ -554,7 +565,8 @@ struct SnapchatNotifyApp: App {
         MenuBarExtra {
             MenuContent().environmentObject(model)
         } label: {
-            Image(systemName: model.status?.overall.level == .healthy ? "bell.badge" : "bell.badge.slash")
+            Image(systemName: model.overviewNeedsAttention ? "exclamationmark.triangle" :
+                    model.status?.overall.level == .healthy ? "bell.badge" : "bell.badge.slash")
         }
     }
 }
@@ -587,11 +599,14 @@ struct MenuContent: View {
 
 struct MainView: View {
     @EnvironmentObject private var model: AppModel
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
     @AppStorage(InterfaceNavigation.preferenceKey) private var modeValue = InterfaceMode.simple.rawValue
     @AppStorage(InterfaceNavigation.explanationKey) private var explanationSeen = false
     @State private var showExplanation = false
     @State private var selection = AppSection.dashboard
     private var mode: InterfaceMode { InterfaceNavigation.mode(stored: modeValue) }
+    private var palette: VioletPalette { .forScheme(scheme) }
 
     private func showAdvanced(_ destination: AttentionDestination) {
         let (nextMode, section) = InterfaceNavigation.attention(destination)
@@ -611,14 +626,26 @@ struct MainView: View {
            VStack(spacing: 6) {
             if model.fixtureMode {
                 Text("FIXTURE MODE — simulated probes; not live monitoring")
-                    .frame(maxWidth: .infinity).padding(6).background(.orange.opacity(0.25))
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color(violetRGB: palette.text))
+                    .frame(maxWidth: .infinity).padding(8)
+                    .background(Color(violetRGB: palette.raised), in: RoundedRectangle(cornerRadius: 12))
             }
             if model.discoveryActive {
                 HStack {
                     Label("Finding people until \(dateText(model.discoveryStatus?.expires.map { Date(timeIntervalSince1970: $0 / 1000) })). Names may be saved on this Mac.", systemImage: "person.2")
+                        .foregroundStyle(Color(violetRGB: palette.text))
                         .frame(maxWidth: .infinity, alignment: .leading)
                     Button("Manage") { selection = .contacts }
-                }.padding(12).background(.yellow.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                        .buttonStyle(VioletButtonStyle())
+                }
+                .padding(14)
+                .background(Color(violetRGB: palette.raised), in: RoundedRectangle(cornerRadius: 18))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 18)
+                        .strokeBorder(Color(violetRGB: contrast == .increased ? palette.controlBorder : palette.hairline),
+                                      lineWidth: contrast == .increased ? 2 : 1)
+                }
             } else if model.discoveryUnavailable {
                 attention("Finding people may still be on. Check People to review it.", destination: .contacts)
             }
@@ -674,28 +701,42 @@ struct MainView: View {
             }
            }.padding(.horizontal, 12).padding(.top, 8)
           }.fixedSize(horizontal: false, vertical: true).frame(maxHeight: 180)
+            .background(Color(violetRGB: palette.canvas))
             NavigationSplitView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text("Snapchat Notify").font(.headline)
-                            Text("MONITORING").font(.caption2.weight(.semibold))
-                                .tracking(0.8).foregroundStyle(.secondary)
-                        }.padding(.horizontal, 12).padding(.top, 12)
-                        Picker("Interface mode", selection: Binding(
-                            get: { mode },
-                            set: { next in
-                                selection = InterfaceNavigation.landing(selection, in: next)
-                                modeValue = next.rawValue
-                            })) {
-                            ForEach(InterfaceMode.allCases, id: \.self) { item in
-                                Text(item.title).tag(item)
-                            }
-                        }.pickerStyle(.segmented).accessibilityLabel("Interface mode")
-                            .padding(.horizontal, 10)
+                    VStack(alignment: .leading, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text("Snapchat Notify").font(.system(size: 14, weight: .bold))
+                                .foregroundStyle(Color(violetRGB: palette.text))
+                            Text("YOUR MONITOR").font(.system(size: 11, weight: .bold))
+                                .tracking(1).foregroundStyle(Color(violetRGB: palette.secondary))
+                        }.padding(.horizontal, 16).padding(.top, 18)
                         List(InterfaceNavigation.sections(for: mode), selection: $selection) { item in
-                            Label(item.title, systemImage: item.symbol).tag(item)
-                        }.accessibilityLabel("Sections")
-                    }.navigationSplitViewColumnWidth(min: 170, ideal: 195)
+                            Label(item.title, systemImage: item.symbol)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(Color(violetRGB: item == selection ? palette.accent : palette.text))
+                                .padding(.vertical, 5)
+                                .tag(item)
+                                .listRowBackground(
+                                    RoundedRectangle(cornerRadius: 12)
+                                        .fill(Color(violetRGB: item == selection ? palette.selection : palette.canvas))
+                                )
+                        }
+                        .listStyle(.sidebar)
+                        .scrollContentBackground(.hidden)
+                        .accessibilityLabel("Sections")
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("VIEW MODE").font(.system(size: 11, weight: .bold))
+                                .tracking(1).foregroundStyle(Color(violetRGB: palette.secondary))
+                            VioletModeSelector(selection: Binding(
+                                get: { mode },
+                                set: { next in
+                                    selection = InterfaceNavigation.landing(selection, in: next)
+                                    modeValue = next.rawValue
+                                }))
+                        }.padding(.horizontal, 12).padding(.bottom, 16)
+                    }
+                    .background(Color(violetRGB: palette.canvas))
+                    .navigationSplitViewColumnWidth(min: 170, ideal: 190)
                 } detail: {
                     if model.checkout == nil && selection != .diagnostics {
                         VStack(spacing: 14) {
@@ -722,6 +763,7 @@ struct MainView: View {
                                 .allowsHitTesting(selection == .settings)
                                 .accessibilityHidden(selection != .settings)
                         }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .background(selection == .dashboard ? Color(violetRGB: palette.canvas) : Color.clear)
                     }
                 }
         }
@@ -768,6 +810,7 @@ func durationText(_ seconds: TimeInterval?) -> String {
 }
 
 struct SignalRow: View {
+    @Environment(\.colorScheme) private var scheme
     let title: String
     let signal: Signal
     var body: some View {
@@ -775,7 +818,7 @@ struct SignalRow: View {
             Text(title).frame(width: 180, alignment: .leading)
             VStack(alignment: .leading) {
                 Text(signal.label).bold()
-                Text(signal.detail).foregroundStyle(.secondary)
+                Text(signal.detail).foregroundStyle(Color(violetRGB: VioletPalette.forScheme(scheme).secondary))
             }
         }.padding(.vertical, 3)
     }
