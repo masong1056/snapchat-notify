@@ -86,9 +86,71 @@ final class HistoryTests: XCTestCase {
             XCTAssertFalse(error.localizedDescription.contains("private-name"))
             XCTAssertFalse(error.localizedDescription.contains("secret"))
         }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(".history-snapshot").path))
         XCTAssertThrowsError(try HistoryBackup().copy(from: source, to: destination)) { error in
             XCTAssertTrue(error.localizedDescription.contains("destination-create"))
             XCTAssertFalse(error.localizedDescription.contains("private-name"))
         }
+    }
+
+    func testBackupIncludesUncheckpointedWALWithoutTouchingOriginal() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("snap wal snapshot \(UUID().uuidString)")
+        let sourceDir = root.appendingPathComponent("source")
+        try FileManager.default.createDirectory(at: sourceDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let live = root.appendingPathComponent("live.sqlite")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(live.path, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, """
+            PRAGMA journal_mode=WAL;
+            CREATE TABLE events(x); CREATE TABLE health(x); CREATE TABLE triggers(x);
+            PRAGMA wal_checkpoint(TRUNCATE);
+            INSERT INTO events VALUES(1);
+            """, nil, nil, nil), SQLITE_OK)
+        let source = sourceDir.appendingPathComponent("history.sqlite")
+        let wal = URL(fileURLWithPath: source.path + "-wal")
+        try FileManager.default.copyItem(at: live, to: source)
+        try FileManager.default.copyItem(atPath: live.path + "-wal", toPath: wal.path)
+        let sourceBytes = try Data(contentsOf: source)
+        let walBytes = try Data(contentsOf: wal)
+        let sourceDate = try FileManager.default.attributesOfItem(atPath: source.path)[.modificationDate] as? Date
+        let walDate = try FileManager.default.attributesOfItem(atPath: wal.path)[.modificationDate] as? Date
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path + "-shm"))
+        var mainOnly: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2("file:\(source.path)?immutable=1", &mainOnly, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil), SQLITE_OK)
+        var statement: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(mainOnly, "SELECT count(*) FROM events", -1, &statement, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_column_int(statement, 0), 0)
+        sqlite3_finalize(statement)
+        sqlite3_close(mainOnly)
+        let destination = root.appendingPathComponent("backup.sqlite")
+        try HistoryBackup().copy(from: source, to: destination)
+        var backup: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(destination.path, &backup, SQLITE_OPEN_READWRITE, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_prepare_v2(backup, "SELECT count(*) FROM events", -1, &statement, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_column_int(statement, 0), 1)
+        sqlite3_finalize(statement)
+        XCTAssertEqual(sqlite3_exec(backup, "PRAGMA journal_mode=WAL; INSERT INTO events VALUES(2);", nil, nil, nil), SQLITE_OK)
+        sqlite3_close(backup)
+        XCTAssertEqual(try Data(contentsOf: source), sourceBytes)
+        XCTAssertEqual(try Data(contentsOf: wal), walBytes)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: source.path)[.modificationDate] as? Date, sourceDate)
+        XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: wal.path)[.modificationDate] as? Date, walDate)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: source.path + "-shm"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent(".history-snapshot").path))
+    }
+
+    func testSnapshotCleanupRefusesUnknownFiles() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("snap-snapshot-cleanup-\(UUID().uuidString)")
+        let snapshot = root.appendingPathComponent(".history-snapshot")
+        try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let other = snapshot.appendingPathComponent("unexpected")
+        try Data("external".utf8).write(to: other)
+        XCTAssertThrowsError(try HistoryBackup().cleanupSnapshot(in: root))
+        XCTAssertEqual(try Data(contentsOf: other), Data("external".utf8))
     }
 }

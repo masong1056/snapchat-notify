@@ -1,18 +1,21 @@
 import Foundation
 import CSQLite
 import Darwin
+import CryptoKit
 
 public enum HistoryBackupError: LocalizedError {
     case sourceFile
     case createFile(Int32)
     case sqlite(String, Int32)
     case verification(String)
+    case snapshot(String)
     public var errorDescription: String? {
         switch self {
         case .sourceFile: return "History backup failed at source-file (file unavailable or not regular)."
         case .createFile(let code): return "History backup failed at destination-create (POSIX code \(code))."
         case .sqlite(let step, let code): return "History backup failed at \(step) (SQLite code \(code))."
         case .verification(let step): return "History backup failed at \(step) (verification failed)."
+        case .snapshot(let step): return "History backup failed at snapshot-\(step)."
         }
     }
 }
@@ -20,15 +23,99 @@ public enum HistoryBackupError: LocalizedError {
 public struct HistoryBackup {
     public init() {}
     public func copy(from source: URL, to destination: URL) throws {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: source.path),
-              attrs[.type] as? FileAttributeType == .typeRegular else { throw HistoryBackupError.sourceFile }
+        let directory = destination.deletingLastPathComponent().appendingPathComponent(".history-snapshot")
+        guard mkdir(directory.path, 0o700) == 0 else { throw HistoryBackupError.snapshot("create") }
+        do {
+            try copySnapshot(from: source, to: directory)
+            try backup(from: directory.appendingPathComponent("history.sqlite"), to: destination)
+        } catch {
+            do { try cleanupSnapshot(in: destination.deletingLastPathComponent()) }
+            catch { throw HistoryBackupError.snapshot("cleanup") }
+            throw error
+        }
+        try cleanupSnapshot(in: destination.deletingLastPathComponent())
+    }
+
+    public func cleanupSnapshot(in directory: URL) throws {
+        let snapshot = directory.appendingPathComponent(".history-snapshot")
+        var metadata = stat()
+        if lstat(snapshot.path, &metadata) != 0 {
+            guard errno == ENOENT else { throw HistoryBackupError.snapshot("cleanup") }
+            return
+        }
+        guard (metadata.st_mode & S_IFMT) == S_IFDIR else { throw HistoryBackupError.snapshot("cleanup") }
+        let fm = FileManager.default
+        guard let names = try? fm.contentsOfDirectory(atPath: snapshot.path) else {
+            throw HistoryBackupError.snapshot("cleanup")
+        }
+        guard Set(names).isSubset(of: ["history.sqlite", "history.sqlite-wal", "history.sqlite-shm", "history.sqlite-journal"]) else {
+            throw HistoryBackupError.snapshot("cleanup")
+        }
+        for name in names {
+            let file = snapshot.appendingPathComponent(name)
+            var attrs = stat()
+            guard lstat(file.path, &attrs) == 0, (attrs.st_mode & S_IFMT) == S_IFREG else {
+                throw HistoryBackupError.snapshot("cleanup")
+            }
+            do { try fm.removeItem(at: file) }
+            catch { throw HistoryBackupError.snapshot("cleanup") }
+        }
+        do { try fm.removeItem(at: snapshot) }
+        catch { throw HistoryBackupError.snapshot("cleanup") }
+    }
+
+    private func copySnapshot(from source: URL, to directory: URL) throws {
+        let fm = FileManager.default
+        let wal = URL(fileURLWithPath: source.path + "-wal")
+        func metadata(_ file: URL, required: Bool) throws -> stat? {
+            var value = stat()
+            if lstat(file.path, &value) != 0 {
+                if !required && errno == ENOENT { return nil }
+                throw HistoryBackupError.sourceFile
+            }
+            guard (value.st_mode & S_IFMT) == S_IFREG else { throw HistoryBackupError.sourceFile }
+            return value
+        }
+        func digest(_ file: URL) throws -> Data {
+            let handle = try FileHandle(forReadingFrom: file)
+            defer { try? handle.close() }
+            var hash = SHA256()
+            while let chunk = try handle.read(upToCount: 1024 * 1024), !chunk.isEmpty { hash.update(data: chunk) }
+            return Data(hash.finalize())
+        }
+        let original = try metadata(source, required: true)!
+        let originalWAL = try metadata(wal, required: false)
+        let sources = originalWAL == nil ? [source] : [source, wal]
+        for file in sources {
+            let target = directory.appendingPathComponent(file == source ? "history.sqlite" : "history.sqlite-wal")
+            do {
+                try fm.copyItem(at: file, to: target)
+                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: target.path)
+                guard try digest(file) == digest(target) else { throw HistoryBackupError.snapshot("source-changed") }
+            } catch let error as HistoryBackupError { throw error }
+            catch { throw HistoryBackupError.snapshot("copy") }
+        }
+        func unchanged(_ before: stat, _ after: stat?) -> Bool {
+            guard let after else { return false }
+            return before.st_dev == after.st_dev && before.st_ino == after.st_ino &&
+                before.st_size == after.st_size && before.st_mtimespec.tv_sec == after.st_mtimespec.tv_sec &&
+                before.st_mtimespec.tv_nsec == after.st_mtimespec.tv_nsec
+        }
+        let finalWAL = try metadata(wal, required: false)
+        guard unchanged(original, try metadata(source, required: true)),
+              (originalWAL == nil && finalWAL == nil) || (originalWAL.map { unchanged($0, finalWAL) } ?? false) else {
+            throw HistoryBackupError.snapshot("source-changed")
+        }
+    }
+
+    private func backup(from source: URL, to destination: URL) throws {
         let fd = open(destination.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw HistoryBackupError.createFile(errno) }
         close(fd)
         var src: OpaquePointer?
         var dst: OpaquePointer?
         defer { if src != nil { sqlite3_close(src) }; if dst != nil { sqlite3_close(dst) } }
-        let openSource = sqlite3_open_v2(source.path, &src, SQLITE_OPEN_READONLY, nil)
+        let openSource = sqlite3_open_v2(source.path, &src, SQLITE_OPEN_READWRITE, nil)
         guard openSource == SQLITE_OK else { throw HistoryBackupError.sqlite("source-open", openSource) }
         let openDestination = sqlite3_open_v2(destination.path, &dst, SQLITE_OPEN_READWRITE, nil)
         guard openDestination == SQLITE_OK else { throw HistoryBackupError.sqlite("destination-open", openDestination) }

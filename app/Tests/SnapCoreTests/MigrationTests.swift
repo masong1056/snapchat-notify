@@ -131,10 +131,14 @@ final class MigrationTests: XCTestCase {
         })
         XCTAssertThrowsError(try service.migrate(source: f.source, bundled: f.bundle))
         XCTAssertEqual(try service.journal()?.state, "pending")
+        let snapshot = service.destination.appendingPathComponent("helper/data/.history-snapshot")
+        try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: false)
+        try Data("temporary".utf8).write(to: snapshot.appendingPathComponent("history.sqlite"))
         failRecovery = false
         XCTAssertNoThrow(try service.recover())
         XCTAssertEqual(try service.journal()?.state, "rolled_back")
         XCTAssertEqual(f.runner.loaded.count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: snapshot.path))
     }
     func testPreflightFailureLeavesAgentsUntouched() throws {
         let f = try fixture()
@@ -215,6 +219,24 @@ final class MigrationTests: XCTestCase {
         XCTAssertThrowsError(try migration.migrate(source: f.source, bundled: f.bundle))
         XCTAssertEqual(try migration.journal()?.state, "rolled_back")
         XCTAssertEqual(f.runner.loaded.count, 2)
+    }
+    func testRollbackRestoresAgentsBeforeRefusingUnknownSnapshotFile() throws {
+        let f = try fixture()
+        let migration = service(f, started: { root, _, _ in
+            if root.path != f.source.path {
+                let snapshot = root.appendingPathComponent("helper/data/.history-snapshot")
+                try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: false)
+                try Data("external".utf8).write(to: snapshot.appendingPathComponent("unexpected"))
+                throw MigrationError.failed("simulated failure")
+            }
+        })
+        XCTAssertThrowsError(try migration.migrate(source: f.source, bundled: f.bundle))
+        XCTAssertEqual(try migration.journal()?.state, "pending")
+        XCTAssertEqual(f.runner.loaded.count, 2)
+        for agent in Agent.allCases {
+            XCTAssertEqual(try Data(contentsOf: f.home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist")),
+                           f.oldPlists[agent])
+        }
     }
     func testMissingManagedWatcherLockAndHeartbeatCannotCompleteMigration() throws {
         let f = try fixture()

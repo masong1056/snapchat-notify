@@ -323,6 +323,7 @@ public struct MigrationService {
             try verifyStarted(source, previous, started)
         }).start()
         try requireHealthy(source)
+        try HistoryBackup().cleanupSnapshot(in: data)
         journal.state = "rolled_back"
         try writeJournal(journal)
     }
