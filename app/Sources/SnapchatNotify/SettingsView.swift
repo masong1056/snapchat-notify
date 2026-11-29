@@ -77,6 +77,12 @@ struct SettingsView: View {
     @State private var error: String?
     @State private var reviewMessage: String?
     @State private var showReview = false
+    @State private var confirmReload = false
+    @State private var addHandle = ""
+    @State private var manualUUID = ""
+    @State private var manualName = ""
+    @State private var confirmingPerson: Int?
+    @State private var personToAdd: WatchedTarget?
 
     var body: some View {
       GeometryReader { geometry in
@@ -103,50 +109,71 @@ struct SettingsView: View {
                 Form {
                     SettingsFields(draft: Binding(get: { draft! }, set: { draft = $0 }),
                                    mode: mode, contentWidth: geometry.size.width)
-                    Section("Target") {
+                    Section("Watched people") {
                         Text(mode == .simple ?
-                             "The selected person is matched using a conversation signal, not a verified identity. Group conversations may be confusing." :
-                             "Identified by a notification UUID candidate, not a verified contact ID. Group conversations may be ambiguous.")
+                             "People are matched using conversation signals, not verified identities. Group conversations may be confusing." :
+                             "Each person uses a notification UUID candidate, not a verified contact ID. Group conversations may be ambiguous.")
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: max(0, geometry.size.width - 180), alignment: .leading)
-                        Picker("Choose by name", selection: Binding(
-                            get: { draft?.targetHandle ?? "" },
-                            set: { handle in
-                                draft?.targetHandle = handle.isEmpty ? nil : handle
-                                draft?.targetLabel = model.contacts?.contacts.first(where: { $0.handle == handle })?.displayName
-                                if !handle.isEmpty { draft?.newTarget = nil }
-                            })) {
-                            Text("Keep \(model.selectedContactName)").tag("")
-                            ForEach((model.contacts?.contacts ?? []).filter { !$0.selected }) { contact in
+                        ForEach(draft!.targets.indices, id: \.self) { index in
+                            if let targets = draft?.targets, targets.indices.contains(index) {
+                                let person = targets[index]
+                                HStack {
+                                    Toggle(personLabel(person, index: index), isOn: Binding(
+                                        get: { draft?.targets.indices.contains(index) == true ? draft!.targets[index].enabled : false },
+                                        set: { value in
+                                            if draft?.targets.indices.contains(index) == true { draft?.targets[index].enabled = value }
+                                        }))
+                                    if !person.confirmed {
+                                        Text("Not confirmed").font(.caption).foregroundStyle(.orange)
+                                        Button("Confirm…") { confirmingPerson = index }
+                                            .disabled(UUID(uuidString: person.uuid) == nil)
+                                    }
+                                    Button("Remove") {
+                                        if draft?.targets.indices.contains(index) == true { draft?.targets.remove(at: index) }
+                                    }
+                                    .accessibilityLabel("Remove \(personLabel(person, index: index))")
+                                }
+                            }
+                        }
+                        if draft!.targets.isEmpty { Text("No people selected.").foregroundStyle(.secondary) }
+                        if draft!.targets.contains(where: { $0.uuid.isEmpty && $0.handle == nil }) {
+                            Text("A name-only selection must be removed and re-added from observed people before changing this list.")
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Picker("Add observed person", selection: $addHandle) {
+                            Text("Choose a person").tag("")
+                            ForEach((model.contacts?.contacts ?? []).filter { contact in
+                                !contact.selected && !draft!.targets.contains(where: { $0.handle == contact.handle })
+                            }) { contact in
                                 Text(contactDisplay(contact, among: model.contacts?.contacts ?? [])).tag(contact.handle)
                             }
                         }
+                        Button("Add person") {
+                            if let contact = model.contacts?.contacts.first(where: { $0.handle == addHandle }) {
+                                personToAdd = WatchedTarget(uuid: "", displayName: contact.displayName,
+                                    confirmed: true, handle: contact.handle)
+                            }
+                        }.disabled(addHandle.isEmpty || draft!.targets.count >= 10)
                         if mode == .advanced {
-                            TextField("Target UUID candidate", text: Binding(
-                                get: { draft?.newTarget ?? "" },
-                                set: { value in
-                                    draft?.newTarget = value.isEmpty ? nil : value
-                                    if !value.isEmpty {
-                                        draft?.targetHandle = nil
-                                        draft?.targetLabel = nil
-                                    }
-                                }))
-                            Text("Enter a UUID candidate to replace the current target. Confirm it belongs to the intended conversation before applying.")
+                            TextField("Target UUID candidate", text: $manualUUID)
+                            TextField("Name (optional)", text: $manualName)
+                            Button("Add UUID candidate") {
+                                personToAdd = WatchedTarget(uuid: manualUUID.trimmingCharacters(in: .whitespacesAndNewlines),
+                                    displayName: manualName.trimmingCharacters(in: .whitespacesAndNewlines), confirmed: true)
+                            }.disabled(UUID(uuidString: manualUUID.trimmingCharacters(in: .whitespacesAndNewlines)) == nil || draft!.targets.count >= 10)
+                            Text("Confirm the candidate belongs to the intended conversation before applying.")
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: max(0, geometry.size.width - 180), alignment: .leading)
                         }
-                        if draft?.targetHandle != nil || draft?.newTarget != nil {
-                            Text("A new target is staged.").foregroundStyle(.orange)
-                            Button("Discard target change") {
-                                draft?.targetHandle = nil
-                                draft?.targetLabel = nil
-                                draft?.newTarget = nil
-                            }
+                        if draft!.targets != document.initial.targets {
+                            Text("Changes to watched people are not applied yet.").foregroundStyle(.orange)
+                            Button("Discard people changes") { draft!.targets = document.initial.targets }
                         }
-                        Text(mode == .simple ? "Add names or find people in People." :
-                             "Nickname the current target or enable discovery in People to add names.")
+                        Text("Find people in People. Up to 10 can be selected. All use the same automatic actions.")
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: max(0, geometry.size.width - 180), alignment: .leading)
@@ -154,7 +181,9 @@ struct SettingsView: View {
                 }
                 .scrollContentBackground(.hidden)
                 HStack {
-                    Button("Reload") { load() }
+                    Button("Reload") {
+                        if document.changes(draft!).isEmpty { load() } else { confirmReload = true }
+                    }
                     Button("Review changes…") {
                         do {
                             let changes = try document.reviewChanges(draft!)
@@ -172,8 +201,42 @@ struct SettingsView: View {
         }
       }
         .task(id: model.checkout) { load() }
-        .onChange(of: draft) { reviewMessage = nil }
+        .onChange(of: draft) {
+            reviewMessage = nil
+            if let document, let draft, let checkout = model.checkout {
+                model.pendingSettings = document.changes(draft).isEmpty ? nil : (checkout, document, draft)
+            }
+        }
         .onChange(of: error) { model.settingsLocalError = error != nil }
+        .alert("Discard unapplied settings?", isPresented: $confirmReload) {
+            Button("Discard and reload", role: .destructive) { model.pendingSettings = nil; load() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Your unapplied changes will be lost.") }
+        .alert("Confirm conversation signal?", isPresented: Binding(
+            get: { confirmingPerson != nil }, set: { if !$0 { confirmingPerson = nil } })) {
+            Button("Confirm") {
+                if let index = confirmingPerson, draft?.targets.indices.contains(index) == true {
+                    draft?.targets[index].confirmed = true
+                }
+                confirmingPerson = nil
+            }
+            Button("Cancel", role: .cancel) { confirmingPerson = nil }
+        } message: {
+            Text("Only confirm if you checked that this signal is associated with the intended conversation. It does not prove a person’s identity.")
+        }
+        .alert("Add this person?", isPresented: Binding(
+            get: { personToAdd != nil }, set: { if !$0 { personToAdd = nil } })) {
+            Button("Confirm and stage") {
+                if let personToAdd { draft?.targets.append(personToAdd) }
+                personToAdd = nil
+                addHandle = ""
+                manualUUID = ""
+                manualName = ""
+            }
+            Button("Cancel", role: .cancel) { personToAdd = nil }
+        } message: {
+            Text("Confirm that you checked this conversation signal. It is not proof of a person’s identity. Changes take effect only after review and apply.")
+        }
         .sheet(isPresented: $showReview) {
             if let document, let draft {
                 VStack(alignment: .leading, spacing: 12) {
@@ -197,7 +260,7 @@ struct SettingsView: View {
                         Button("Cancel") { showReview = false }
                         Button("Apply") {
                             showReview = false
-                            Task { if await model.applySettings(document, draft: draft) { load() } }
+                            Task { if await model.applySettings(document, draft: draft) { model.pendingSettings = nil; load() } }
                         }.disabled(model.busy || model.contactsLoading || model.fixtureMode || model.migrationBlocked)
                     }
                     if model.fixtureMode { Text("Fixture mode: apply is disabled.").foregroundStyle(.secondary) }
@@ -210,12 +273,25 @@ struct SettingsView: View {
         guard let checkout = model.checkout else { return }
         do {
             let loaded = try SettingsStore(checkout: checkout).load()
-            document = loaded
-            draft = loaded.initial
+            if let pending = model.pendingSettings, pending.checkout == checkout {
+                document = pending.document
+                draft = pending.draft
+            } else {
+                document = loaded
+                draft = loaded.initial
+            }
             model.loadedSettings = loaded.initial
             error = nil
             reviewMessage = nil
         } catch { document = nil; draft = nil; model.loadedSettings = nil; self.error = error.localizedDescription }
+    }
+
+    private func personLabel(_ person: WatchedTarget, index: Int) -> String {
+        let name = person.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty || name.range(of: #"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"#, options: .regularExpression) != nil {
+            return "Unnamed person \(index + 1)"
+        }
+        return name
     }
 }
 

@@ -74,6 +74,7 @@ final class OverviewPresentationTests: XCTestCase {
             XCTAssertEqual(result.shortcut, expected)
             XCTAssertTrue(result.activity.contains("other or unconfirmed"))
         }
+
         let empty = HistorySnapshot(events: [], health: [], lastEvent: nil, lastShortcut: nil,
                                     lastShortcutResult: nil, contactLabelsUnavailable: false)
         let result = OverviewPresentation(status: status(.healthy), hasRefreshed: true, history: empty,
@@ -87,6 +88,14 @@ final class OverviewPresentationTests: XCTestCase {
         let labeledResult = OverviewPresentation(status: status(.healthy), hasRefreshed: true, history: labeledHistory,
                                                  historyUnavailable: false, settings: nil)
         XCTAssertEqual(labeledResult.activity, "Chat linked to Example")
+    }
+
+    func testMultiplePeopleUseCurrentStatusCountWithoutClaimingDelivery() {
+        var current = status(.healthy)
+        current.targetCount = 3
+        let result = OverviewPresentation(status: current, hasRefreshed: true, history: nil,
+                                          historyUnavailable: false, settings: nil)
+        XCTAssertEqual(result.target, "3 people selected")
     }
 
     func testSavedSettingsDescribeOffDryRunShortcutAndScript() throws {

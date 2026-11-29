@@ -8,6 +8,8 @@ Normal event and history records do not include titles or bodies. Explicit, sepa
 
 Shortcut input is off by default. When enabled for selected fields, the notification title is passed in memory to the configured local Shortcut and not added to event, trigger, or diagnostic records by this feature; notification body text is never included. Activity type and time continue to be recorded by the existing history settings. Separate raw capture and name discovery have their existing retention behavior, and the Shortcut may itself display or store its input.
 
+Multiple watched people use the existing private configuration and history contact identifier fields. The trigger state stores keyed, pseudonymous per-person cooldown keys and their timing, not contact names or UUIDs; it remains private local data and should not be shared. Ambiguous matches do not trigger actions. Sanitized outputs do not include these keys.
+
 ## What stays on disk
 
 In a legacy checkout these paths are under `helper/`; in a managed install they are under `~/Library/Application Support/SnapchatNotify/helper/`. The private config contains target identifiers and automation configuration. `data/history.sqlite` is mode 0600 and stores event type, time, target matching metadata and identifiers, plus health and trigger records; its default 30-day retention is configurable. Its WAL and shared-memory sidecars may exist. `data/events.jsonl` is append-only, defaults to recording all contacts' event metadata and is not governed by SQLite retention; it may contain identifiers. `data/agent-logs`, monitor and trigger state, ownership and lock files also remain locally. Do not share these files.

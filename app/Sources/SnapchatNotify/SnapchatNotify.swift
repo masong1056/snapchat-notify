@@ -9,6 +9,7 @@ final class AppModel: ObservableObject {
     @Published var history: HistorySnapshot?
     @Published var historyError: String?
     @Published var loadedSettings: SettingsDraft?
+    var pendingSettings: (checkout: URL, document: ConfigDocument, draft: SettingsDraft)?
     @Published var filter: EventType?
     @Published var newestFirst = true
     @Published var showHealth = true
@@ -117,6 +118,7 @@ final class AppModel: ObservableObject {
             alert.runModal()
             return
         }
+        guard url.standardizedFileURL == checkout?.standardizedFileURL || confirmDiscardSettings() else { return }
         checkout = url
         UserDefaults.standard.set(url.path, forKey: "checkoutPath")
         UserDefaults.standard.set(true, forKey: "managedAdoptionApplied")
@@ -124,6 +126,18 @@ final class AppModel: ObservableObject {
         history = nil
         loadedSettings = nil
         Task { await refresh() }
+    }
+
+    func confirmDiscardSettings() -> Bool {
+        guard pendingSettings != nil else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Discard unapplied settings?"
+        alert.informativeText = "Your unapplied changes will be lost."
+        alert.addButton(withTitle: "Keep editing")
+        alert.addButton(withTitle: "Discard")
+        guard alert.runModal() == .alertSecondButtonReturn else { return false }
+        pendingSettings = nil
+        return true
     }
 
     func refresh() async {
@@ -417,6 +431,7 @@ final class AppModel: ObservableObject {
 
     func runMigration(recover: Bool) async {
         guard !busy, !contactsLoading, !fixtureMode, recover || (!migrationBlocked && checkout != nil) else { return }
+        guard confirmDiscardSettings() else { return }
         guard let resources = Bundle.main.resourceURL else { migrationMessage = "Bundled runtime is unavailable."; return }
         busy = true
         migrationMessage = nil
@@ -528,6 +543,10 @@ final class AppModel: ObservableObject {
 }
 
 private final class AppDelegate: NSObject, NSApplicationDelegate {
+    weak var model: AppModel?
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        model?.confirmDiscardSettings() == false ? .terminateCancel : .terminateNow
+    }
     func applicationDidUpdate(_ notification: Notification) {
         guard let menu = NSApp.mainMenu else { return }
         let hiddenActions: Set<Selector> = [
@@ -553,6 +572,7 @@ struct SnapchatNotifyApp: App {
             MainView().environmentObject(model)
                 .frame(minWidth: 760, minHeight: 540)
                 .preferredColorScheme(model.fixtureAppearance)
+                .onAppear { appDelegate.model = model }
                 .task { await model.refresh() }
         }
         .windowToolbarStyle(.unified(showsTitle: false))

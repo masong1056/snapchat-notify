@@ -69,6 +69,7 @@ public struct Status {
     public let lastGapDuration: TimeInterval?
     public let gapReason: String
     public let diagnostics: [String]
+    public var targetCount: Int? = nil
 }
 
 public func parseDate(_ value: String) -> Date? {
@@ -79,8 +80,11 @@ public func parseDate(_ value: String) -> Date? {
 
 private struct Configuration: Decodable {
     struct Monitor: Decodable { let gapSeconds: Int? }
+    struct Target: Decodable { let uuid: String; let enabled: Bool? }
     let targetUuid: String?
     let targetName: String?
+    let confirmedTargetUuid: String?
+    let targets: [Target]?
     let monitor: Monitor?
 }
 
@@ -111,14 +115,27 @@ public struct StateReader {
             diagnostics.append("Configuration is missing or unreadable.")
         }
         let targetConfigured: Bool?
+        var targetCount: Int?
         if let config {
             let uuid = (config.targetUuid ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let name = (config.targetName ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            if !uuid.isEmpty && UUID(uuidString: uuid) == nil {
+            if let targets = config.targets {
+                if config.targetUuid != nil || config.targetName != nil || config.confirmedTargetUuid != nil ||
+                    targets.count > 10 || targets.contains(where: { UUID(uuidString: $0.uuid) == nil }) ||
+                    Set(targets.map { $0.uuid.lowercased() }).count != targets.count {
+                    targetConfigured = nil
+                    diagnostics.append("Configured targets are invalid.")
+                } else {
+                    let count = targets.filter { $0.enabled ?? true }.count
+                    targetCount = count
+                    targetConfigured = count > 0
+                }
+            } else if !uuid.isEmpty && UUID(uuidString: uuid) == nil {
                 targetConfigured = nil
                 diagnostics.append("Configured target is invalid.")
             } else {
                 targetConfigured = !uuid.isEmpty || !name.isEmpty
+                targetCount = targetConfigured == true ? 1 : 0
             }
         } else { targetConfigured = nil }
         let threshold: Int?
@@ -162,8 +179,10 @@ public struct StateReader {
             state = nil
             diagnostics.append("Monitor state is missing, invalid, or unreadable.")
         }
-        return classify(state: state, running: running, agents: agents, endpoint: endpoint, threshold: threshold,
-                        targetConfigured: targetConfigured, diagnostics: diagnostics, now: now)
+        var result = classify(state: state, running: running, agents: agents, endpoint: endpoint, threshold: threshold,
+                              targetConfigured: targetConfigured, diagnostics: diagnostics, now: now)
+        result.targetCount = targetCount
+        return result
     }
 }
 

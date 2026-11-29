@@ -79,10 +79,11 @@ public struct BackendValidator {
     private func safeReason(_ value: String?) -> String {
         guard let value else { return "Configuration is invalid or unreadable." }
         let labels = ["root configuration", "history configuration", "trigger configuration",
-            "monitor configuration", "monitor.alerts configuration", "targetUuid", "targetName", "confirmedTargetUuid",
+            "monitor configuration", "monitor.alerts configuration", "targets configuration", "target configuration",
+            "target uuid", "target displayName", "target confirmed", "target enabled", "targetUuid", "targetName", "confirmedTargetUuid",
             "history.targetOnly", "history.eventTypes", "history.retentionDays", "history.jsonlAll",
             "trigger.enabled", "trigger.dryRun", "trigger.eventTypes", "trigger.cooldownSeconds", "trigger.timeoutSeconds",
-            "trigger.shortcut", "trigger.script", "monitor.gapSeconds", "monitor.alerts.enabled", "monitor.alerts.dryRun",
+            "trigger.shortcut", "trigger.script", "trigger.shortcutInputFields", "monitor.gapSeconds", "monitor.alerts.enabled", "monitor.alerts.dryRun",
             "monitor.alerts.cooldownSeconds", "monitor.alerts.timeoutSeconds"]
         var allowed = Set(labels.flatMap { ["Invalid \($0).", "\($0) must be a boolean."] })
         allowed.formUnion(["Cannot parse helper/config.json; expected JSON.",

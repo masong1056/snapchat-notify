@@ -31,7 +31,7 @@ struct ContactsView: View {
                     .foregroundStyle(.secondary)
                 Text(mode == .simple ?
                      "Finding people is off until you turn it on. It saves names it observes, then turns off automatically. It doesn’t change who is monitored." :
-                     "Discovery is off by default. It records titles and candidates, including the current target when its existing UUID match succeeds. Non-target events and raw captures are not recorded. It expires automatically.")
+                     "Discovery is off by default. It records titles and candidates, including watched targets when a UUID match succeeds. Non-target events and raw captures are not recorded. It expires automatically.")
                     .foregroundStyle(.secondary)
                 if model.fixtureMode {
                     Text("Fixture mode: contact changes and discovery are disabled.").foregroundStyle(.secondary)
@@ -51,8 +51,8 @@ struct ContactsView: View {
                     }
                 }.disabled(model.busy || model.contactsLoading || model.fixtureMode || model.migrationBlocked)
                 Text(mode == .simple ?
-                     "Unselected people without a nickname are removed after 14 days. Selected and nicknamed people stay until forgotten. Forgetting doesn’t change your selected person or actions." :
-                     "Unselected, unnamed discoveries expire after 14 days. Selected and nicknamed entries remain until forgotten. Forgetting removes the contact and its local history labels, not the configured target or automation.")
+                     "Unselected people without a nickname are removed after 14 days. Selected and nicknamed people stay until forgotten. Forgetting doesn’t change who you watch or your actions." :
+                     "Unselected, unnamed discoveries expire after 14 days. Selected and nicknamed entries remain until forgotten. Forgetting removes the contact and its local history labels, not configured targets or automation.")
                     .foregroundStyle(.secondary)
                 if let contacts = model.contacts?.contacts {
                     if contacts.isEmpty { Text("No saved contacts.").foregroundStyle(.secondary) }
@@ -61,7 +61,7 @@ struct ContactsView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(contactDisplay(contact, among: contacts)).font(.headline)
                                 HStack {
-                                    if contact.selected { Text(mode == .simple ? "Selected person" : "Current target") }
+                                    if contact.selected { Text(mode == .simple ? "Selected person" : "Configured target") }
                                     if let stamp = contact.lastSeen, let date = parseDate(stamp) {
                                         Text("Last seen \(date, style: .relative) ago")
                                     }
@@ -113,15 +113,15 @@ struct ContactsView: View {
             }
             Button("Cancel", role: .cancel) { forgetContact = nil }
         } message: {
-            Text(mode == .simple ? "Saved names and activity labels will be removed. Your selected person won’t change." :
-                 "The stored names, candidate and local history labels will be removed. The configured target is not changed.")
+            Text(mode == .simple ? "Saved names and activity labels will be removed. Your watched people won’t change." :
+                 "The stored names, candidate and local history labels will be removed. Configured targets are not changed.")
         }
         .alert("Forget all contacts?", isPresented: $forgetAll) {
             Button("Forget all", role: .destructive) { Task { await model.runContacts("forget-all") } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(mode == .simple ? "All saved names and activity labels will be removed. Your selected person won’t change." :
-                 "All stored names, candidates and local history labels will be removed. The configured target is not changed.")
+            Text(mode == .simple ? "All saved names and activity labels will be removed. Your watched people won’t change." :
+                 "All stored names, candidates and local history labels will be removed. Configured targets are not changed.")
         }
     }
 
@@ -145,7 +145,8 @@ struct ContactsView: View {
 
     @ViewBuilder private var nicknameAndChoose: some View {
         Button(mode == .simple ? "Nickname selected person…" : "Nickname current target…") { editing = nil; input = ""; editorOpen = true }
-        Button(mode == .simple ? "Choose person…" : "Choose target…", action: chooseTarget)
+            .disabled(model.loadedSettings?.targets.count != 1)
+        Button(mode == .simple ? "Choose people…" : "Choose targets…", action: chooseTarget)
     }
 
     @ViewBuilder private var forgetAndRefresh: some View {

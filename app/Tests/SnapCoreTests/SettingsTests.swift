@@ -89,6 +89,49 @@ final class SettingsTests: XCTestCase {
         XCTAssertThrowsError(try document.reviewChanges(draft))
     }
 
+    func testMultiTargetMigrationPreservesLegacyUntilPeopleChange() throws {
+        let (_, store) = try fixture()
+        try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111","confirmedTargetUuid":"22222222-2222-4222-8222-222222222222"}"#.utf8).write(to: store.config)
+        let doc = try store.load()
+        XCTAssertFalse(doc.initial.targets[0].confirmed)
+        var draft = doc.initial
+        draft.gap = "55"
+        let unchanged = try XCTUnwrap(JSONSerialization.jsonObject(with: doc.encoded(draft)) as? [String: Any])
+        XCTAssertNil(unchanged["targets"])
+        XCTAssertEqual(unchanged["confirmedTargetUuid"] as? String, "22222222-2222-4222-8222-222222222222")
+        draft.targets.append(WatchedTarget(uuid: "33333333-3333-4333-8333-333333333333", displayName: "Avery", confirmed: true))
+        let migrated = try XCTUnwrap(JSONSerialization.jsonObject(with: doc.encoded(draft)) as? [String: Any])
+        XCTAssertNil(migrated["targetUuid"])
+        let targets = try XCTUnwrap(migrated["targets"] as? [[String: Any]])
+        XCTAssertEqual(targets.count, 2)
+        XCTAssertEqual(targets[0]["confirmed"] as? Bool, false)
+        XCTAssertFalse(String(describing: doc.changes(draft)).contains("33333333"))
+        draft.targets.append(WatchedTarget(uuid: "33333333-3333-4333-8333-333333333333", displayName: "Other", confirmed: true))
+        XCTAssertThrowsError(try doc.reviewChanges(draft))
+        draft.targets = (0..<11).map {
+            WatchedTarget(uuid: String(format: "11111111-1111-4111-8111-%012d", $0), displayName: "", confirmed: true)
+        }
+        XCTAssertThrowsError(try doc.reviewChanges(draft))
+    }
+
+    func testMultipleObservedPeopleResolveBeforeAtomicApply() throws {
+        let (_, store) = try fixture()
+        try Data(#"{"targets":[]}"#.utf8).write(to: store.config)
+        let doc = try store.load()
+        var draft = doc.initial
+        draft.targets = [
+            WatchedTarget(uuid: "", displayName: "Avery", confirmed: true, handle: "aaaaaaaaaaaaaaaaaaaa"),
+            WatchedTarget(uuid: "", displayName: "Blair", confirmed: true, handle: "bbbbbbbbbbbbbbbbbbbb")
+        ]
+        var pinned: [String] = []
+        try store.applySelection(document: doc, draft: draft,
+            resolve: { handle, _ in handle.hasPrefix("a") ? "11111111-1111-4111-8111-111111111111" : "22222222-2222-4222-8222-222222222222" },
+            pin: { pinned.append($0) }, validateBackend: { _ in true }, restart: {})
+        XCTAssertEqual(pinned.count, 2)
+        XCTAssertEqual(try store.load().initial.targets.map(\.displayName), ["Avery", "Blair"])
+        XCTAssertEqual(try Data(contentsOf: store.backup), doc.original)
+    }
+
     func testManualTargetRequiresValidUUIDAndIsHiddenInReview() throws {
         let (_, store) = try fixture()
         try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111"}"#.utf8).write(to: store.config)

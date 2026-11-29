@@ -65,6 +65,17 @@ final class StateTests: XCTestCase {
         XCTAssertEqual(status.lastGapDuration, 150)
     }
 
+    func testCountsOnlyEnabledConfiguredPeople() throws {
+        let root = try fixture()
+        try writeState(root)
+        try Data(#"{"targets":[{"uuid":"11111111-1111-4111-8111-111111111111"},{"uuid":"22222222-2222-4222-8222-222222222222","enabled":false},{"uuid":"33333333-3333-4333-8333-333333333333"}]}"#.utf8)
+            .write(to: root.appendingPathComponent("helper/config.json"))
+        let status = read(root)
+        XCTAssertEqual(status.targetConfigured, true)
+        XCTAssertEqual(status.targetCount, 2)
+        XCTAssertFalse(String(describing: status).contains("11111111"))
+    }
+
     func testStaleDeadAgentsAndEndpointNeverGreen() throws {
         let root = try fixture()
         try writeState(root, updated: "2026-11-29T07:59:30.000Z")

@@ -2,6 +2,22 @@ import Foundation
 import CoreFoundation
 import Darwin
 
+public struct WatchedTarget: Equatable, Identifiable {
+    public var uuid: String
+    public var displayName: String
+    public var confirmed: Bool
+    public var enabled: Bool
+    public var handle: String?
+    public var id: String { handle ?? uuid.lowercased() }
+    public init(uuid: String, displayName: String, confirmed: Bool, enabled: Bool = true, handle: String? = nil) {
+        self.uuid = uuid
+        self.displayName = displayName
+        self.confirmed = confirmed
+        self.enabled = enabled
+        self.handle = handle
+    }
+}
+
 public struct SettingsDraft: Equatable {
     public var triggerEnabled: Bool
     public var triggerDryRun: Bool
@@ -19,6 +35,7 @@ public struct SettingsDraft: Equatable {
     public var newTarget: String?
     public var targetHandle: String? = nil
     public var targetLabel: String? = nil
+    public var targets: [WatchedTarget] = []
 }
 
 public struct SettingChange {
@@ -88,7 +105,7 @@ public struct ConfigDocument {
         } else { inputFields = [] }
         self.root = json
         self.original = data
-        self.initial = SettingsDraft(
+        var initial = SettingsDraft(
             triggerEnabled: try boolValue(trigger["enabled"], false),
             triggerDryRun: try boolValue(trigger["dryRun"], true),
             eventTypes: types, shortcut: try textValue(trigger["shortcut"]), shortcutInputFields: inputFields,
@@ -99,6 +116,25 @@ public struct ConfigDocument {
             alertsEnabled: try boolValue(alerts["enabled"], false), alertsDryRun: try boolValue(alerts["dryRun"], true),
             alertsCooldown: try integerString(alerts["cooldownSeconds"], 300),
             alertsTimeout: try integerString(alerts["timeoutSeconds"], 10), newTarget: nil)
+        if let values = json["targets"] {
+            guard let entries = values as? [[String: Any]] else { throw SettingsError.invalid("Watched people are invalid.") }
+            initial.targets = try entries.map { entry in
+                guard Set(entry.keys).isSubset(of: ["uuid", "displayName", "confirmed", "enabled"]) else {
+                    throw SettingsError.invalid("Watched people contain unsupported fields.")
+                }
+                return WatchedTarget(uuid: try textValue(entry["uuid"]).lowercased(),
+                    displayName: try textValue(entry["displayName"]),
+                    confirmed: try boolValue(entry["confirmed"], false), enabled: try boolValue(entry["enabled"], true))
+            }
+        } else {
+            let uuid = try textValue(json["targetUuid"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let name = try textValue(json["targetName"]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let confirmation = try textValue(json["confirmedTargetUuid"]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if !uuid.isEmpty || !name.isEmpty {
+                initial.targets = [WatchedTarget(uuid: uuid, displayName: name, confirmed: !uuid.isEmpty && uuid == confirmation)]
+            }
+        }
+        self.initial = initial
     }
 
     public func validate(_ draft: SettingsDraft) throws {
@@ -143,7 +179,36 @@ public struct ConfigDocument {
                 throw SettingsError.invalid("Configuration contains an unsupported field. It was preserved; update the backend before saving.")
             }
         }
-        try allowed(root, ["targetUuid", "targetName", "confirmedTargetUuid", "history", "trigger", "monitor"])
+        try allowed(root, ["targetUuid", "targetName", "confirmedTargetUuid", "targets", "history", "trigger", "monitor"])
+        let hasTargets = root["targets"] != nil
+        guard !hasTargets || !["targetUuid", "targetName", "confirmedTargetUuid"].contains(where: { root[$0] != nil }) else {
+            throw SettingsError.invalid("Configuration mixes old and new watched people.")
+        }
+        let changingTargets = hasTargets || draft.targets != initial.targets
+        if changingTargets {
+            guard draft.targets.count <= 10, draft.newTarget == nil, draft.targetHandle == nil else {
+                throw SettingsError.invalid("Choose up to 10 people.")
+            }
+            var uuids = Set<String>()
+            var handles = Set<String>()
+            for person in draft.targets {
+                let id = person.uuid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let label = person.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard label.utf16.count <= 256, !label.contains(where: { $0 == "\0" || $0 == "\n" || $0 == "\r" }) else {
+                    throw SettingsError.invalid("A watched person's name is invalid.")
+                }
+                if let handle = person.handle {
+                    guard id.isEmpty, handle.range(of: "^[0-9a-f]{20}$", options: .regularExpression) != nil,
+                          !label.isEmpty, handles.insert(handle).inserted else {
+                        throw SettingsError.invalid("A selected person is invalid or duplicated.")
+                    }
+                } else {
+                    guard person.uuid.utf16.count <= 36, UUID(uuidString: id) != nil, uuids.insert(id).inserted else {
+                        throw SettingsError.invalid("A watched person has an invalid or duplicate conversation signal.")
+                    }
+                }
+            }
+        }
         let history = try dictionary(root["history"])
         let trigger = try dictionary(root["trigger"])
         let monitor = try dictionary(root["monitor"])
@@ -167,14 +232,19 @@ public struct ConfigDocument {
         let selected = draft.newTarget ?? target
         let selectedConfirmed = draft.newTarget ?? confirmed
         guard name.utf16.count <= 256, !name.contains(where: { $0 == "\0" || $0 == "\n" || $0 == "\r" }),
-              (selected.isEmpty || validUUID(selected)), !selected.isEmpty || !name.isEmpty,
+              (selected.isEmpty || validUUID(selected)), hasTargets || !selected.isEmpty || !name.isEmpty,
               selectedConfirmed.isEmpty || validUUID(selectedConfirmed) else {
             throw SettingsError.invalid("Configured target is invalid.")
         }
-        if draft.triggerEnabled {
+        if draft.triggerEnabled && !changingTargets {
             guard (draft.targetHandle != nil || (!selected.isEmpty && selected.lowercased() == selectedConfirmed.lowercased())),
                   !draft.shortcut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !script.isEmpty else {
                 throw SettingsError.invalid("Enabled triggers require a confirmed target and a Shortcut or script.")
+            }
+            if draft.triggerEnabled && changingTargets {
+                guard !draft.shortcut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !script.isEmpty else {
+                    throw SettingsError.invalid("Enabled triggers require a Shortcut or script.")
+                }
             }
         }
     }
@@ -209,6 +279,17 @@ public struct ConfigDocument {
         add("Alerts timeout", initial.alertsTimeout, draft.alertsTimeout, text)
         if draft.newTarget != nil || draft.targetHandle != nil {
             result.append(SettingChange(field: "Target", oldValue: "Current target", newValue: draft.targetLabel ?? "Changed (hidden)"))
+        }
+        if draft.targets != initial.targets {
+            func summary(_ targets: [WatchedTarget]) -> String {
+                targets.isEmpty ? "None" : targets.map { target in
+                    let name = target.displayName
+                    let hasUUID = name.range(of: #"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"#, options: .regularExpression) != nil
+                    let label = name.isEmpty || hasUUID ? "Unnamed person" : name
+                    return "\(label) (\(target.enabled ? "on" : "off"))"
+                }.joined(separator: ", ")
+            }
+            result.append(SettingChange(field: "Watched people", oldValue: summary(initial.targets), newValue: summary(draft.targets)))
         }
         return result
     }
@@ -245,6 +326,19 @@ public struct ConfigDocument {
             initial.alertsEnabled != draft.alertsEnabled || initial.alertsDryRun != draft.alertsDryRun ||
             initial.alertsCooldown != draft.alertsCooldown || initial.alertsTimeout != draft.alertsTimeout) { updated["monitor"] = monitor }
         if let target = draft.newTarget { updated["targetUuid"] = target.lowercased(); updated["confirmedTargetUuid"] = target.lowercased() }
+        if draft.targets != initial.targets {
+            guard draft.targets.allSatisfy({ $0.handle == nil }) else {
+                throw SettingsError.invalid("Selected people must be resolved before saving.")
+            }
+            updated.removeValue(forKey: "targetUuid")
+            updated.removeValue(forKey: "targetName")
+            updated.removeValue(forKey: "confirmedTargetUuid")
+            updated["targets"] = draft.targets.map {
+                ["uuid": $0.uuid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                 "displayName": $0.displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+                 "confirmed": $0.confirmed, "enabled": $0.enabled] as [String: Any]
+            }
+        }
         return try JSONSerialization.data(withJSONObject: updated, options: [.prettyPrinted, .sortedKeys]) + Data("\n".utf8)
     }
 }
@@ -263,6 +357,13 @@ public struct SettingsStore {
                                validateBackend: (URL) throws -> Bool, restart: () throws -> Void) throws {
         var resolved = draft
         let handle = draft.targetHandle
+        let peopleHandles = draft.targets.compactMap(\.handle)
+        for index in resolved.targets.indices {
+            if let handle = resolved.targets[index].handle {
+                resolved.targets[index].uuid = try resolve(handle, resolved.targets[index].displayName)
+                resolved.targets[index].handle = nil
+            }
+        }
         if let handle {
             guard let label = draft.targetLabel else { throw SettingsError.invalid("The selected contact is invalid.") }
             resolved.newTarget = try resolve(handle, label)
@@ -272,6 +373,10 @@ public struct SettingsStore {
         if let handle {
             do { try pin(handle) }
             catch { throw SettingsError.applyFailed("Settings were applied, but retaining the selected contact failed. Reload contacts and rename it to keep it.") }
+        }
+        for handle in peopleHandles {
+            do { try pin(handle) }
+            catch { throw SettingsError.applyFailed("Settings were applied, but retaining a selected contact failed. Reload contacts and rename it to keep it.") }
         }
     }
 
