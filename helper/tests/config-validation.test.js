@@ -1,0 +1,36 @@
+"use strict";
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const { spawnSync } = require("node:child_process");
+const { validateConfig } = require("../config");
+const vectors = require("./config-vectors.json");
+
+test("shared config vectors match backend validation", () => {
+  for (const vector of vectors) {
+    let valid = true;
+    try { validateConfig(vector.config); } catch { valid = false; }
+    assert.equal(valid, vector.valid, vector.name);
+  }
+});
+
+test("config validate is side-effect-free and returns sanitized machine output", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "snap-config-validate-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, "config.json");
+  fs.writeFileSync(file, JSON.stringify(vectors[0].config));
+  const cli = path.join(__dirname, "../cli.js");
+  const run = () => spawnSync(process.execPath, [cli, "config", "validate", file], { encoding: "utf8" });
+  let result = run();
+  assert.equal(result.status, 0);
+  assert.deepEqual(JSON.parse(result.stdout), { valid: true });
+  assert.deepEqual(fs.readdirSync(dir), ["config.json"]);
+  fs.writeFileSync(file, '{"secret":"never output"}');
+  result = run();
+  assert.equal(result.status, 1);
+  assert.deepEqual(JSON.parse(result.stdout), { valid: false, error: "Configuration is invalid or unreadable." });
+  assert.doesNotMatch(result.stdout + result.stderr, /secret|never output/);
+  assert.deepEqual(fs.readdirSync(dir), ["config.json"]);
+});

@@ -21,7 +21,7 @@ const database = path.join(root, "data", "history.sqlite");
 const stateFile = path.join(root, "data", "trigger-state.json");
 const lockFile = path.join(root, "data", "watch.lock");
 const monitorStateFile = path.join(root, "data", "monitor-state.json");
-const usage = "Usage: node helper/cli.js watch [--discovery] [--raw] | tail [--follow] | export <new-file> | purge-raw | status [--json] | history list [limit] | history export <json|csv> <new-file> | history import [jsonl-file] | install-agent | uninstall-agent | agent-status";
+const usage = "Usage: node helper/cli.js watch [--discovery] [--raw] | tail [--follow] | export <new-file> | purge-raw | status [--json] | config validate <file> | history list [limit] | history export <json|csv> <new-file> | history import [jsonl-file] | install-agent | uninstall-agent | agent-status";
 
 async function showStatus(machine = false) {
   let running = false;
@@ -135,6 +135,14 @@ async function main(args) {
     }
   } else if (command === "status" && (rest.length === 0 || (rest.length === 1 && rest[0] === "--json"))) {
     await showStatus(rest.length === 1);
+  } else if (command === "config" && rest.length === 2 && rest[0] === "validate") {
+    try {
+      loadConfig(rest[1]);
+      console.log(JSON.stringify({ valid: true }));
+    } catch {
+      console.log(JSON.stringify({ valid: false, error: "Configuration is invalid or unreadable." }));
+      process.exitCode = 1;
+    }
   } else if (["install-agent", "uninstall-agent", "agent-status"].includes(command) && rest.length === 0) {
     if (command === "install-agent") loadConfig(path.join(root, "config.json"));
     const operation = { "install-agent": "install", "uninstall-agent": "uninstall", "agent-status": "status" }[command];
