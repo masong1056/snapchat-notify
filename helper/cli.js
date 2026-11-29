@@ -139,8 +139,20 @@ async function main(args) {
     try {
       loadConfig(rest[1]);
       console.log(JSON.stringify({ valid: true }));
-    } catch {
-      console.log(JSON.stringify({ valid: false, error: "Configuration is invalid or unreadable." }));
+    } catch (error) {
+      const labels = ["root configuration", "history configuration", "trigger configuration",
+        "monitor configuration", "monitor.alerts configuration", "targetUuid", "targetName", "confirmedTargetUuid",
+        "history.targetOnly", "history.eventTypes", "history.retentionDays", "history.jsonlAll",
+        "trigger.enabled", "trigger.dryRun", "trigger.eventTypes", "trigger.cooldownSeconds", "trigger.timeoutSeconds",
+        "trigger.shortcut", "trigger.script", "monitor.gapSeconds", "monitor.alerts.enabled", "monitor.alerts.dryRun",
+        "monitor.alerts.cooldownSeconds", "monitor.alerts.timeoutSeconds"];
+      const allowed = new Set(labels.flatMap((label) => [`Invalid ${label}.`, `${label} must be a boolean.`]));
+      for (const message of ["Cannot parse helper/config.json; expected JSON.",
+        "Set a valid targetUuid or targetName in helper/config.json.",
+        "trigger.script must be an absolute path.",
+        "Enabling triggers requires matching targetUuid and confirmedTargetUuid, and a shortcut or script."]) allowed.add(message);
+      const reason = allowed.has(error.message) ? error.message : "Configuration is invalid or unreadable.";
+      console.log(JSON.stringify({ valid: false, error: "Configuration is invalid or unreadable.", reason }));
       process.exitCode = 1;
     }
   } else if (["install-agent", "uninstall-agent", "agent-status"].includes(command) && rest.length === 0) {

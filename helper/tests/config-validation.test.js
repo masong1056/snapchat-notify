@@ -30,7 +30,13 @@ test("config validate is side-effect-free and returns sanitized machine output",
   fs.writeFileSync(file, '{"secret":"never output"}');
   result = run();
   assert.equal(result.status, 1);
-  assert.deepEqual(JSON.parse(result.stdout), { valid: false, error: "Configuration is invalid or unreadable." });
+  assert.deepEqual(JSON.parse(result.stdout), { valid: false, error: "Configuration is invalid or unreadable.", reason: "Invalid root configuration." });
   assert.doesNotMatch(result.stdout + result.stderr, /secret|never output/);
   assert.deepEqual(fs.readdirSync(dir), ["config.json"]);
+  fs.writeFileSync(file, JSON.stringify({ ...vectors[0].config, monitor: { gapSeconds: -1 } }));
+  result = run();
+  assert.equal(JSON.parse(result.stdout).reason, "Invalid monitor.gapSeconds.");
+  result = spawnSync(process.execPath, [cli, "config", "validate", path.join(dir, "secret-missing")], { encoding: "utf8" });
+  assert.equal(JSON.parse(result.stdout).reason, "Configuration is invalid or unreadable.");
+  assert.doesNotMatch(result.stdout + result.stderr, /secret-missing/);
 });
