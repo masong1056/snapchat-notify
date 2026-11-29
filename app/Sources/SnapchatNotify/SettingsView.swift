@@ -101,13 +101,15 @@ struct SettingsView: View {
             }
             if let document, draft != nil {
                 Form {
-                    SettingsFields(draft: Binding(get: { draft! }, set: { draft = $0 }), mode: mode)
+                    SettingsFields(draft: Binding(get: { draft! }, set: { draft = $0 }),
+                                   mode: mode, contentWidth: geometry.size.width)
                     Section("Target") {
                         Text(mode == .simple ?
                              "The selected person is matched using a conversation signal, not a verified identity. Group conversations may be confusing." :
                              "Identified by a notification UUID candidate, not a verified contact ID. Group conversations may be ambiguous.")
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: max(0, geometry.size.width - 180), alignment: .leading)
                         Picker("Choose by name", selection: Binding(
                             get: { draft?.targetHandle ?? "" },
                             set: { handle in
@@ -127,6 +129,7 @@ struct SettingsView: View {
                              "Nickname the current target or enable discovery in People to add names.")
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: max(0, geometry.size.width - 180), alignment: .leading)
                     }
                 }
                 .scrollContentBackground(.hidden)
@@ -197,6 +200,7 @@ struct SettingsView: View {
 struct SettingsFields: View {
     @Binding var draft: SettingsDraft
     let mode: InterfaceMode
+    let contentWidth: CGFloat
     private let choices = [("chat", "Chat"), ("snap", "Snap"), ("calling", "Calling"), ("missed_call", "Missed call")]
     var body: some View {
         Section(mode == .simple ? "Automatic actions" : "Automation trigger") {
@@ -207,6 +211,7 @@ struct SettingsFields: View {
                 Text("Automatic actions are \(draft.triggerEnabled ? "on" : "off")\(draft.triggerDryRun ? "; test mode is on" : "")\(draft.script.isEmpty ? "" : "; a script is configured"). Change these in Advanced.")
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
             }
             ForEach(choices, id: \.0) { type, label in
                 Toggle(label, isOn: Binding(get: { draft.eventTypes.contains(type) }, set: { enabled in
@@ -219,6 +224,7 @@ struct SettingsFields: View {
                      "Typing or unrecognized triggers are already enabled and will be preserved. Change these in the config file if needed.")
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
             }
             TextField("Shortcut name", text: $draft.shortcut)
             if mode == .advanced {

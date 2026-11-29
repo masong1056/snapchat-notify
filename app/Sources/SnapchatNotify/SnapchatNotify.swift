@@ -742,7 +742,12 @@ struct MainView: View {
                                 .tracking(1).foregroundStyle(Color(violetRGB: palette.secondary))
                         }.padding(.horizontal, 16).padding(.top, 18)
                         List(InterfaceNavigation.sections(for: mode), selection: $selection) { item in
-                            Label(item.title, systemImage: item.symbol)
+                            Label {
+                                Text(item.title)
+                            } icon: {
+                                Image(systemName: item.symbol)
+                                    .foregroundStyle(Color(violetRGB: item == selection ? palette.accent : palette.text))
+                            }
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(Color(violetRGB: item == selection ? palette.accent : palette.text))
                                 .padding(.vertical, 5)
