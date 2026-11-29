@@ -47,7 +47,7 @@ document.getElementById("json").addEventListener("click", async () => {
 document.getElementById("csv").addEventListener("click", async () => {
   await refresh();
   if (error.textContent) return;
-  const fields = ["record_type", "observed_at", "contact_uuid", "is_target", "event_type", "source", "confidence", "dedup_key", "status", "health"];
+  const fields = ["record_type", "observed_at", "contact_uuid", "is_target", "event_type", "source", "confidence", "dedup_key", "status_changed", "datetime_changed", "status", "health"];
   const quote = (value) => `"${String(value ?? "").replaceAll('"', '""')}"`;
   const csv = [fields.join(","), ...data.records.map((record) => fields.map((field) => quote(record[field])).join(","))].join("\r\n");
   download(csv, "text/csv", "chat-list-log.csv");

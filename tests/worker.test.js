@@ -53,6 +53,8 @@ test("worker reload keeps target and dedup records while reinitializing health",
   const events = result.data.records.filter((record) => record.record_type === "event");
   assert.equal(events.length, 1);
   assert.equal(events[0].is_target, true);
+  assert.equal(events[0].status_changed, true);
+  assert.equal(events[0].datetime_changed, true);
   assert.equal(result.data.records.filter((record) => record.health === "possible-observation-gap").length, 2);
   assert.equal((await send({ kind: "rows", uuids: [], events: [] }, { ...page, url: "https://www.snapchat.com/other" })).ok, false);
 });

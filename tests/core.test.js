@@ -9,6 +9,8 @@ const t1 = "2026-01-01T10:00:00.000Z";
 const t2 = "2026-01-01T10:01:00.000Z";
 const t3 = "2026-01-01T10:02:00.000Z";
 const row = (uuid, status, datetime) => ({ uuid, status, datetime });
+const fingerprint = async (value) => `opaque-${value.length}`;
+const token = () => b;
 
 function fakeRow({ title = a, status = a, text = "New Chat", datetime = t1 } = {}) {
   const elements = {
@@ -22,16 +24,23 @@ function fakeRow({ title = a, status = a, text = "New Chat", datetime = t1 } = {
   };
 }
 
-test("parses only matching UUIDs, status and valid time", () => {
-  assert.deepEqual(core.parseRow(fakeRow()), row(a, "chat", t1));
-  assert.equal(core.parseRow(fakeRow({ status: b })), null);
-  assert.equal(core.parseRow(fakeRow({ datetime: "not a date" })), null);
-  assert.equal(core.parseRow(fakeRow({ title: "not-a-uuid" })), null);
-  assert.deepEqual(core.parseRow(fakeRow({ text: "private message preview" })), row(a, "unrecognized", t1));
+test("parses only matching UUIDs, status and valid time", async () => {
+  assert.deepEqual(await core.parseRow(fakeRow(), fingerprint), row(a, "chat", t1));
+  assert.equal(await core.parseRow(fakeRow({ status: b }), fingerprint), null);
+  assert.equal(await core.parseRow(fakeRow({ datetime: "not a date" }), fingerprint), null);
+  assert.equal(await core.parseRow(fakeRow({ title: "not-a-uuid" }), fingerprint), null);
+  assert.deepEqual(await core.parseRow(fakeRow({ text: "private message preview" }), fingerprint), { ...row(a, "unrecognized", t1), unknownFingerprint: "opaque-23" });
 });
 
 test("allowlist classifies observed labels and discards unknown text", () => {
-  const cases = { "New Chat": "chat", "New Snap": "snap", "New chats and snaps": "chat_and_snap", Calling: "calling", "Missed call": "missed_call", Received: "viewed" };
+  const cases = {
+    "New Chat": "chat", "  NEW \t chats  ": "chat",
+    "New Snap": "snap", "new snaps": "snap",
+    "New Chats and Snaps": "chat_and_snap", "  NeW  cHaT \n and  sNaPs ": "chat_and_snap",
+    "New chats and snap": "chat_and_snap", "New chat and snap": "chat_and_snap",
+    Calling: "calling", "  CALLING ": "calling",
+    "Missed call": "missed_call", "MISSED   CALLS": "missed_call", " Received ": "viewed"
+  };
   for (const [label, expected] of Object.entries(cases)) assert.equal(core.classifyStatus(label), expected);
   assert.equal(core.classifyStatus("secret message"), "unrecognized");
   assert.equal(core.classifyStatus("constructor"), "unrecognized");
@@ -54,6 +63,7 @@ test("first observations are baseline, later changes emit for all contacts", () 
   assert.deepEqual(changed.events.map((event) => event.event_type), ["chat", "missed_call"]);
   const records = core.appendUnique([], changed.events, a);
   assert.deepEqual(records.map((record) => record.is_target), [true, false]);
+  assert.deepEqual(records.map(({ status_changed, datetime_changed }) => [status_changed, datetime_changed]), [[false, true], [true, true]]);
 });
 
 test("combined state is inferred from a single previous type, otherwise remains combined", () => {
@@ -63,12 +73,38 @@ test("combined state is inferred from a single previous type, otherwise remains 
   assert.deepEqual([core.eventForChange(row(a, "chat_and_snap", t1), combined, t2).event_type, core.eventForChange(row(a, "chat_and_snap", t1), combined, t2).confidence], ["chat_and_snap", "observed-label"]);
 });
 
-test("unknown event does not retain status text", () => {
-  const result = core.diffRows(new Map([[a, row(a, "chat", t1)]]), [core.parseRow(fakeRow({ text: "private preview", datetime: t2 }))], t2);
+test("unknown status transition emits an event without label text or fingerprint", async () => {
+  const unknown = await core.parseRow(fakeRow({ text: "private preview", datetime: t1 }), fingerprint);
+  const result = core.diffRows(new Map([[a, row(a, "chat", t1)]]), [unknown], t2, token);
   assert.equal(result.events[0].event_type, "unrecognized");
   assert.equal(result.events[0].confidence, "unknown");
-  assert.equal(JSON.stringify(result).includes("private preview"), false);
+  assert.equal(result.events[0].status_changed, true);
+  assert.equal(result.events[0].datetime_changed, false);
+  assert.equal(JSON.stringify(result.events).includes("private preview"), false);
+  assert.equal(JSON.stringify(result.events).includes("opaque"), false);
   assert.equal(core.validEvent(result.events[0]), true);
+  const record = core.appendUnique([], result.events, a)[0];
+  assert.equal(record.record_type, "event");
+  assert.equal(record.status_changed, true);
+  assert.equal(JSON.stringify(record).includes("private preview"), false);
+});
+
+test("different unknown labels are detected without retaining text in events", async () => {
+  const first = await core.parseRow(fakeRow({ text: "unknown one" }), fingerprint);
+  const second = await core.parseRow(fakeRow({ text: "another unknown label" }), fingerprint);
+  const result = core.diffRows(new Map([[a, first]]), [second], t2, token);
+  assert.equal(result.events.length, 1);
+  assert.equal(result.events[0].event_type, "unrecognized");
+  assert.equal(result.events[0].status_changed, true);
+  assert.equal(result.events[0].datetime_changed, false);
+  assert.equal(core.validEvent(result.events[0]), true);
+  assert.equal(JSON.stringify(result.events).includes("unknown label"), false);
+});
+
+test("unchanged combined status and datetime cannot reveal another chat", () => {
+  const baseline = core.diffRows(new Map(), [row(a, "chat_and_snap", t1)], t1);
+  const unchanged = core.diffRows(baseline.state, [row(a, "chat_and_snap", t1)], t2);
+  assert.deepEqual(unchanged.events, []);
 });
 
 test("deduplicates stored keys across worker restart and rebaselines page refresh", () => {

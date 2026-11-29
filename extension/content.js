@@ -9,6 +9,14 @@
   let outbound = Promise.resolve();
   let generation = 0;
   let recoveryPending = false;
+  let scanning = Promise.resolve();
+  let statusKey;
+
+  async function fingerprint(text) {
+    statusKey ||= crypto.subtle.generateKey({ name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    const signature = await crypto.subtle.sign("HMAC", await statusKey, new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(signature), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  }
 
   function send(message) {
     const sentGeneration = generation;
@@ -34,19 +42,31 @@
     send({ kind: "health", health: kind });
   }
 
-  function scan() {
+  async function scanRows() {
+    const scanGeneration = generation;
     const rows = [];
     for (const element of document.querySelectorAll('div[role="button"][aria-labelledby]')) {
-      const row = SnapMonitor.parseRow(element);
+      const row = await SnapMonitor.parseRow(element, fingerprint);
       if (row) rows.push(row);
     }
-    const result = SnapMonitor.diffRows(state, rows, new Date().toISOString());
+    if (scanGeneration !== generation) return;
+    const result = SnapMonitor.diffRows(state, rows, new Date().toISOString(), () => crypto.randomUUID());
     state = result.state;
     if (!started) {
       started = true;
       health("baseline-taken");
     }
     send({ kind: "rows", uuids: rows.map((row) => row.uuid), events: result.events });
+  }
+
+  function scan() {
+    scanning = scanning.then(scanRows).catch(() => {
+      generation += 1;
+      state = new Map();
+      started = false;
+      recoveryPending = true;
+      console.error("Chat list monitor could not scan observations.");
+    });
   }
 
   function scheduleScan() {
