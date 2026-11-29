@@ -8,7 +8,24 @@ public enum InterfaceMode: String, CaseIterable {
 public enum AppSection: String, CaseIterable, Identifiable {
     case dashboard, contacts, settings, history, diagnostics
     public var id: String { rawValue }
-    public var title: String { rawValue.capitalized }
+    public var title: String {
+        switch self {
+        case .dashboard: return "Overview"
+        case .contacts: return "People"
+        case .settings: return "Settings"
+        case .history: return "Activity"
+        case .diagnostics: return "Diagnostics"
+        }
+    }
+    public var symbol: String {
+        switch self {
+        case .dashboard: return "house"
+        case .contacts: return "person.2"
+        case .settings: return "slider.horizontal.3"
+        case .history: return "clock"
+        case .diagnostics: return "stethoscope"
+        }
+    }
 }
 
 public enum AttentionDestination {
