@@ -1,47 +1,54 @@
 # snapchat-notify
 
-## Read-only detection proof of concept
+## Quick start on the Pro
 
-This Chrome extension records changes it observes in Snapchat Web's chat-list rows. It is an experiment, not a verified or complete activity detector. **It has not been tested against Snapchat by the developer.** See [feasibility and test checklist](docs/FEASIBILITY.md) and [research](RESEARCH.md).
+The notification watcher is the primary tool; the older chat-list extension is **optional and not required**. The watcher is experimental and can miss or misidentify activity. Group conversations are out of scope. See [feasibility](docs/FEASIBILITY.md).
 
-It reads only the conversation UUID, status label, and timestamp from matching rows. It stores UUIDs for all observed conversations and locally records classified changes and monitor health. It does not read names or open conversations, run actions, or transmit data. By default unknown status labels are discarded and recorded only as `unrecognized`.
-
-### Load the extension
-
-1. In Chrome, create or select the dedicated **Snap Test** profile. Keep it separate from everyday browsing.
-2. Open `chrome://extensions` in that profile, enable **Developer mode**, select **Load unpacked**, and choose the `extension` folder inside this checkout.
-3. In that profile, open `https://www.snapchat.com/web` and sign in yourself if necessary. After loading or reloading the extension, reload the Snapchat page with **Cmd+R** so the content script is injected. Keep Snapchat in a dedicated, unminimized window. A covered window worked in the user's earlier manual observations; a background tab or minimized window did not update until restored.
-4. Open Chrome's Extensions menu and select **Snapchat Chat List Monitor**. The popup shows the loaded extension version, observed conversation UUIDs and the latest 50 records. Check the version after reloading the extension, then reload the Snapchat page as described above. The extension requires access to `www.snapchat.com` because Chrome host permissions are origin-wide; its content script additionally restricts operation to the `/web` path.
-5. To identify your target, use the UUID already identified in your own controlled testing, or manually inspect the desired chat-list row in Chrome DevTools and find the UUID in its `aria-labelledby` `title-...` / `status-...` IDs. Do not open the conversation. Copy only the UUID, enter it in the popup, and select **Save target**. An empty field unsets it. Changing the target affects future records only.
-6. With a cooperating contact, generate controlled activity without opening conversations. Select **Reload records** in the popup to re-read the stored log; this does not reload the Snapchat page. Use **Export JSON** or **Export CSV** to save the complete retained local log to your usual Chrome download location. The export can contain contact UUIDs and activity times; handle it as private. **Clear log** deletes stored event and health records only after confirmation; target and observed UUIDs remain, and new records may appear immediately.
-
-On each page load, the first observation of each row is a baseline, not an event. New rows first seen later are also baselined, so their first activity can be missed. Changes to unread states can be coalesced; events are observations, not message counts. A `snap` or `chat` inferred from a combined status is explicitly marked `inferred`. Each event indicates whether the normalized status, datetime, or both changed. Unknown status text is not stored by default; an ephemeral keyed fingerprint permits detecting changes between unknown labels and is never logged. Each observed status transition gets a random deduplication token, so separate transitions with an unchanged timestamp are not collapsed; unchanged re-scans emit nothing.
-
-Returning from a calling or unrecognized state to the exact previous status and timestamp records `state-restored` health, not a new activity event. A missing timestamp during ringing is treated as unchanged or unknown.
-
-**Optional diagnostics:** the popup can enable local storage of the first 40 characters of unrecognized status labels. Labels may contain message previews: leave this off unless you accept that risk. Turning it off deletes diagnostic text from retained records; previously exported files are not changed.
-
-The local log persists across Snapchat page reloads and Chrome restarts. It retains the most recent 2,000 health and event records; deduplication only covers event keys still in that window. A reload retakes the row baseline but does not clear the log or replay missed activity. Clearing the log also clears its retained deduplication keys. If Chrome reports an extension error or the popup shows a storage error, monitoring may be incomplete.
-
-### Run the unit tests
-
-With Node.js installed, open Terminal, change to the root directory of this checkout, and run:
+From the repository root, update the branch and edit the existing private config. For a first installation, copy `helper/config.example.json` to `helper/config.json` without overwriting an existing file, and set your target UUID. Node 22.13+ and Chrome are required.
 
 ```sh
-node --test tests/*.test.js
+git pull --ff-only
 ```
 
-This runs the local built-in Node test runner; it does not open Snapchat or contact the network. The unit tests do not establish that the current Snapchat page works with this extension.
+```sh
+open -e helper/config.json
+```
 
-## Experimental notification watcher
+For manual use, launch Chrome, sign in personally if needed, and run the watcher in a separate Terminal:
+
+```sh
+sh scripts/start-snap-chrome.sh
+```
+
+```sh
+node helper/cli.js watch --discovery
+```
+
+Alternatively, after stopping the manual watcher and quitting the dedicated Chrome process, explicitly install per-user LaunchAgents; they launch both at login and restart them on exit:
+
+```sh
+node helper/cli.js install-agent
+```
+
+```sh
+node helper/cli.js agent-status
+```
+
+```sh
+node helper/cli.js status
+```
+
+Installation is never automatic. See [LaunchAgents and gap alerts](#launchagents-and-gap-alerts) for configuration, verification, limitations, and uninstall. Do not run manual and agent-managed watchers together.
+
+## Notification watcher reference
 
 This is a **separate experiment**. The user observed notification events from two contacts in a controlled live test; the developer has not run it against Snapchat. It watches notification API calls using Chrome's debugging protocol and records attempts, not proof that a notification was displayed or delivered. It does not navigate, click, open conversations, or send messages. Optional user-configured actions are **off by default**. It cannot catch events that do not pass through the hooked JavaScript APIs, occurred before attachment, or happened during a disconnect.
 
-**Security:** A Chrome debugging port lets any local process control that browser and access the signed-in profile. The helper connects only to `127.0.0.1:9222` and rejects a different browser WebSocket host; use only the dedicated `~/SnapChrome` profile on a trusted Mac. Closing that dedicated Chrome process closes the port. Never expose or forward the port to a network. The launch script starts a real Chrome browser and opens Snapchat; run it yourself, not as part of the tests.
+**Security:** A Chrome debugging port lets any local process control that browser and access the signed-in profile. The helper connects only to `127.0.0.1:9222` and rejects a different browser WebSocket host; use only the dedicated `~/SnapChrome` profile on a trusted Mac. Closing that Chrome process closes the port until it restarts; an installed agent will restart it. Never expose or forward the port to a network. The launch script starts a real Chrome browser and opens Snapchat; run it yourself, not as part of the tests.
 
 ### Setup and run on the Pro
 
-Run these commands from the root of this repository. Terminal windows must remain open while the experiment runs.
+Run these commands from the root of this repository. For manual operation, Terminal windows must remain open; the optional agents are an alternative.
 
 1. Update the branch and check Node.js. The watcher requires **Node.js 22.4 or newer** with built-in WebSocket. Use **Node.js 22.13 or newer** for built-in SQLite without the experimental SQLite flag; Node 26 on the Pro works. No dependencies need installation.
 
@@ -96,6 +103,58 @@ Run these commands from the root of this repository. Terminal windows must remai
 
 The normal log is append-only at `helper/data/events.jsonl`; it is gitignored and contains no notification titles, bodies, or contact names. Contact matching first looks for UUID-shaped values in notification `tag`/`data`; those values have **not** been verified as conversation IDs. Only when no UUID candidate is available does it compare the configured display name in memory. Name collisions and unrelated UUIDs can cause incorrect or unconfirmed matches; `is_target: false` includes unconfirmed identity.
 
+### LaunchAgents and gap alerts
+
+These are user-level agents in the logged-in `gui/<uid>` domain, not system services. No `sudo` is needed. The install command validates the existing config, resolves the current Node executable and checkout, writes two owned plists under `~/Library/LaunchAgents`, and loads them. It refuses to overwrite unrelated or changed files; rerunning is safe. It never runs automatically on pull. Chrome uses `/Applications/Google Chrome.app`, `~/SnapChrome`, and the loopback debugging port. The watcher retries while Chrome starts. Both agents restart on exit with a 30-second launchd throttle.
+
+Stop any manual watcher and quit its dedicated Chrome **before installation**, to prevent a duplicate profile or watcher. Run the install command from this checkout:
+
+```sh
+node helper/cli.js install-agent
+```
+
+Sign in yourself when Chrome opens. To inspect agent loading and the monitor separately:
+
+```sh
+node helper/cli.js agent-status
+```
+
+```sh
+node helper/cli.js status
+```
+
+To verify restart, quit the dedicated Chrome normally, wait for the agent to bring it back, then inspect status and the health records. Depending on timing, restart may take longer than the 30-second throttle. A `gap-started` and `gap-recovered` can be logged even if the outage is too short to produce a down alert. Test the Chrome restart behavior on the Pro; it has not been live-tested by the developer.
+
+```sh
+node helper/cli.js history list 50
+```
+
+At boot there is no GUI agent until this macOS user logs in; FileVault may require unlocking before login. Screen lock is not logout, but does not guarantee delivery. Mac sleep, shutdown, lost network, expired login, or an inaccessible GUI session can interrupt monitoring. Nothing here bypasses the lock screen, wakes the Mac, or keeps it awake. The watcher cannot alert while it is stopped or the Mac sleeps; it records an approximate gap after recovery.
+
+The agent runner writes bounded logs in gitignored `helper/data/agent-logs`: each current log and its one `.1` rotated copy are capped at 512 KiB. Chrome output is discarded; watcher diagnostic output is captured. Separate event JSONL remains append-only and is **not** rotated or limited by these agents. SQLite retention does not limit JSONL.
+
+`status` reports `healthy` (debug connection and a hooked `/web` page), `degraded` (a gap shorter than the threshold), or `down` (a longer gap or stopped watcher), plus reason, last healthy time, current gap duration, and last gap duration. `debug-port-unreachable` covers Chrome closed *or* an unreachable debugging port; `page-missing` / `page-unattached` cover missing, redirected, or unhooked pages. **Sign-in is always `unknown`**: if a signed-out page remains at `/web` and accepts the hook, this health check cannot distinguish it from a signed-in page. A healthy status does not prove notification delivery. Restart and sleep gaps use the last heartbeat as an approximate start.
+
+To test generic notifications, set `monitor.gapSeconds` to `10`, `monitor.alerts.enabled` to `true`, and `monitor.alerts.dryRun` to `true` in the local config. Optionally set `monitor.alerts.cooldownSeconds` to `0` for this controlled test. Stop and reinstall the agents to load config changes:
+
+```sh
+node helper/cli.js uninstall-agent
+```
+
+```sh
+node helper/cli.js install-agent
+```
+
+Close the Snapchat Web tab manually while keeping Chrome running. Wait more than 10 seconds, check status and history for `gap-down` and `alert-dry-run`, then reopen Snapchat Web manually and look for `gap-recovered` and a recovery `alert-dry-run`. For a live generic macOS notification, set `monitor.alerts.dryRun` to `false` and repeat the uninstall/install and test. macOS notification permissions or Focus may prevent display. Restore a suitable `gapSeconds` (default 120) and cooldown (default 300), or set `enabled` to `false`, then restart the agents again. Alerts carry no names or message text. Different down/recovery transitions have separate cooldowns; a transition is queued if an alert is still running, with older queued transitions superseded. Alert attempts and outcomes are health records.
+
+To completely remove both agents and stop their managed processes, from this checkout run:
+
+```sh
+node helper/cli.js uninstall-agent
+```
+
+The command leaves private config, profile, history and logs intact. It verifies its ownership manifest and plist hashes before removal. If the checkout, Node installation, or files have moved or been altered, it refuses unsafe changes; use the original checkout and restore the owned files before uninstalling. A missing or malformed lock recovery file can also require the cautious manual inspection described below.
+
 ### Local history and filtering
 
 The default SQLite history is `helper/data/history.sqlite`. The default `history.targetOnly: true` retains only events matched to the target; `history.eventTypes` controls the types retained and eligible for triggers. Health and trigger records are retained regardless of those filters. `history.retentionDays` defaults to 30, is applied at startup and roughly daily while running, and applies to SQLite only. The existing JSONL remains append-only and records all contacts by default for debugging; set `history.jsonlAll` to `false` to apply the event filters there too. Neither changing filters nor retention retroactively deletes JSONL. Stop and restart the watcher after changing the config.
@@ -112,9 +171,9 @@ node helper/cli.js history export csv "$HOME/Desktop/snap-history.csv"
 node helper/cli.js history import
 ```
 
-`status` reports the last connection health, event, and trigger in JSONL, not a guarantee of current connectivity; a crash may leave stale state. History exports refuse to overwrite existing files. `history import` reads the existing JSONL, applies current filters and retention, skips duplicate records, and never executes triggers. It does not assign a contact UUID to old records because their original configuration is unknown. An optional filename after `import` selects another JSONL file. SQLite, JSONL, trigger state, config and exports are private; exports are not automatically deleted.
+`status` also includes the last connection health, event, and trigger in JSONL; its health state is not a guarantee of delivery. History exports refuse to overwrite existing files. `history import` reads the existing JSONL, applies current filters and retention, skips duplicate records, and never executes triggers. It does not assign a contact UUID to old records because their original configuration is unknown. An optional filename after `import` selects another JSONL file. SQLite, JSONL, trigger state, config and exports are private; exports are not automatically deleted.
 
-Only one watcher may run per checkout. A lock prevents multiple watcher processes from executing duplicate actions. A crash or force-quit can leave `helper/data/watch.lock`: inspect it with `cat helper/data/watch.lock`, check its PID with `ps -p PID -o pid=,command=` (replace `PID` with the number in the file), and confirm that no watcher for this checkout is running. Only then remove the stale lock with `rm helper/data/watch.lock` from the repository root. Do not remove it if unsure.
+Only one watcher may run per checkout. A lock prevents multiple watcher processes from executing duplicate actions. A valid lock belonging to a dead PID is recovered automatically; PID reuse, a malformed lock, or a stale `watch.lock.reclaim` requires manual review. Inspect `helper/data/watch.lock`, check its PID with `ps -p PID -o pid=,command=` (replace `PID` with the number in the file), and confirm no watcher for this checkout is running. Only then remove the specific stale lock or reclaim file from `helper/data`. Never remove either if unsure.
 
 ### Safely try automation
 
@@ -147,6 +206,12 @@ Only one watcher may run per checkout. A lock prevents multiple watcher processe
 
 The trigger defaults to disabled and dry-run, and defaults to Chat, Snap, calling and missed-call events; `typing` runs only if explicitly added to `trigger.eventTypes` and permitted by `history.eventTypes`. Even with `history.targetOnly: false`, triggers require a positive UUID-candidate match and explicit confirmation. Unknown config keys, invalid types, a relative script path, or enabling without a confirmed UUID and action are rejected.
 
+`trigger.eventTypes` is one shared allowlist for **both** the configured Shortcut and script. The default example below runs either configured action for Chat, Snap, calling and missed call, but not typing. Remove types to exclude them; adding `typing` explicitly enables it. A type must also appear in `history.eventTypes`. The notification triggers and the separate `monitor.alerts` settings are independent.
+
+```json
+"eventTypes": ["chat", "snap", "calling", "missed_call"]
+```
+
 Actions use `execFile` argument arrays, never shell interpolation of notification data. Each action receives only `SNAP_EVENT_TYPE`, `SNAP_OBSERVED_AT`, `SNAP_IS_TARGET`, and `SNAP_NONCE`, plus minimal `HOME`, `PATH`, and `TMPDIR` environment variables. Standard input is closed immediately; stdout and stderr are drained into a bounded buffer and discarded, not saved. A per-type cooldown and the latest 2,000 event nonces persist across restarts; different hooks can report the same underlying activity with different nonces, so the cooldown is not perfect deduplication. Repeated nonces, cooldown and overlapping same-kind actions are logged as skipped. Dry runs also consume cooldown.
 
 `trigger.timeoutSeconds` sets the timeout for both actions (default 30 seconds; allowed range 1–3600). A Shortcut waiting for a UI prompt can exceed it; adjust the value and restart the watcher if needed. Timeout kills the launched process but cannot guarantee termination of descendants or an already-started Shortcut; a crash can leave an attempt without an outcome. SQLite or JSONL logs contain attempts and outcomes but not names or notification text. If trigger state cannot be saved, actions fail closed.
@@ -160,4 +225,40 @@ Run both offline test sets from the repository root with:
 ```sh
 node --test tests/*.test.js helper/tests/*.test.js
 ```
+
+
+## Optional legacy chat-list extension
+
+This earlier proof of concept is independent of, and **not required by**, the notification watcher.
+
+This Chrome extension records changes it observes in Snapchat Web's chat-list rows. It is an experiment, not a verified or complete activity detector. **It has not been tested against Snapchat by the developer.** See [feasibility and test checklist](docs/FEASIBILITY.md) and [research](RESEARCH.md).
+
+It reads only the conversation UUID, status label, and timestamp from matching rows. It stores UUIDs for all observed conversations and locally records classified changes and monitor health. It does not read names or open conversations, run actions, or transmit data. By default unknown status labels are discarded and recorded only as `unrecognized`.
+
+### Load the extension
+
+1. In Chrome, create or select the dedicated **Snap Test** profile. Keep it separate from everyday browsing.
+2. Open `chrome://extensions` in that profile, enable **Developer mode**, select **Load unpacked**, and choose the `extension` folder inside this checkout.
+3. In that profile, open `https://www.snapchat.com/web` and sign in yourself if necessary. After loading or reloading the extension, reload the Snapchat page with **Cmd+R** so the content script is injected. Keep Snapchat in a dedicated, unminimized window. A covered window worked in the user's earlier manual observations; a background tab or minimized window did not update until restored.
+4. Open Chrome's Extensions menu and select **Snapchat Chat List Monitor**. The popup shows the loaded extension version, observed conversation UUIDs and the latest 50 records. Check the version after reloading the extension, then reload the Snapchat page as described above. The extension requires access to `www.snapchat.com` because Chrome host permissions are origin-wide; its content script additionally restricts operation to the `/web` path.
+5. To identify your target, use the UUID already identified in your own controlled testing, or manually inspect the desired chat-list row in Chrome DevTools and find the UUID in its `aria-labelledby` `title-...` / `status-...` IDs. Do not open the conversation. Copy only the UUID, enter it in the popup, and select **Save target**. An empty field unsets it. Changing the target affects future records only.
+6. With a cooperating contact, generate controlled activity without opening conversations. Select **Reload records** in the popup to re-read the stored log; this does not reload the Snapchat page. Use **Export JSON** or **Export CSV** to save the complete retained local log to your usual Chrome download location. The export can contain contact UUIDs and activity times; handle it as private. **Clear log** deletes stored event and health records only after confirmation; target and observed UUIDs remain, and new records may appear immediately.
+
+On each page load, the first observation of each row is a baseline, not an event. New rows first seen later are also baselined, so their first activity can be missed. Changes to unread states can be coalesced; events are observations, not message counts. A `snap` or `chat` inferred from a combined status is explicitly marked `inferred`. Each event indicates whether the normalized status, datetime, or both changed. Unknown status text is not stored by default; an ephemeral keyed fingerprint permits detecting changes between unknown labels and is never logged. Each observed status transition gets a random deduplication token, so separate transitions with an unchanged timestamp are not collapsed; unchanged re-scans emit nothing.
+
+Returning from a calling or unrecognized state to the exact previous status and timestamp records `state-restored` health, not a new activity event. A missing timestamp during ringing is treated as unchanged or unknown.
+
+**Optional diagnostics:** the popup can enable local storage of the first 40 characters of unrecognized status labels. Labels may contain message previews: leave this off unless you accept that risk. Turning it off deletes diagnostic text from retained records; previously exported files are not changed.
+
+The local log persists across Snapchat page reloads and Chrome restarts. It retains the most recent 2,000 health and event records; deduplication only covers event keys still in that window. A reload retakes the row baseline but does not clear the log or replay missed activity. Clearing the log also clears its retained deduplication keys. If Chrome reports an extension error or the popup shows a storage error, monitoring may be incomplete.
+
+### Run the unit tests
+
+With Node.js installed, open Terminal, change to the root directory of this checkout, and run:
+
+```sh
+node --test tests/*.test.js
+```
+
+This runs the local built-in Node test runner; it does not open Snapchat or contact the network. The unit tests do not establish that the current Snapchat page works with this extension.
 

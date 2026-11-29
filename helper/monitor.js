@@ -87,6 +87,7 @@ class GapMonitor {
   update(healthy, reason) {
     if (!healthy && !REASONS.has(reason)) throw new Error("Invalid monitor reason.");
     const now = this.now();
+    if (!this.state.gap_started_at && now - Date.parse(this.state.updated_at) > 20000) this.tick();
     if (healthy) {
       if (this.state.gap_started_at) {
         const duration = Math.max(0, now - Date.parse(this.state.gap_started_at));
@@ -122,6 +123,13 @@ class GapMonitor {
 
   tick() {
     const now = this.now();
+    if (!this.state.gap_started_at && now - Date.parse(this.state.updated_at) > 20000) {
+      this.state.gap_started_at = this.state.updated_at;
+      this.state.state = "degraded";
+      this.state.reason = "watcher-unresponsive";
+      this.state.down_reported = false;
+      this.emit("gap-started");
+    }
     if (this.state.gap_started_at) {
       const duration = Math.max(0, now - Date.parse(this.state.gap_started_at));
       if (duration >= this.config.gapSeconds * 1000) {

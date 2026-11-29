@@ -64,6 +64,19 @@ test("restart preserves approximate gap and status reports stopped and stale wat
   assert.equal(readState(f.file).last_gap_duration_ms, 30000);
 });
 
+test("a missed heartbeat is reported as an approximate gap after resume", (t) => {
+  const f = fixture(t, { gapSeconds: 10, alerts: { enabled: true, dryRun: true } });
+  const monitor = new GapMonitor({ config: f.config, stateFile: f.file, record: f.record, now: f.now });
+  monitor.update(true, "none");
+  f.advance(30000);
+  monitor.update(true, "none");
+  const down = f.records.find((record) => record.health === "gap-down");
+  assert.equal(down.reason, "watcher-unresponsive");
+  assert.equal(down.gap_duration_ms, 30000);
+  assert.equal(f.records.filter((record) => record.health === "gap-recovered").at(-1).gap_duration_ms, 30000);
+  assert.deepEqual(f.records.filter((record) => record.health === "alert-dry-run").map((record) => record.transition), ["down", "recovered"]);
+});
+
 test("alert uses fixed generic argv and limited environment, closes stdin, and enforces overlap and cooldown", async (t) => {
   const f = fixture(t, { gapSeconds: 1, alerts: { enabled: true, dryRun: false, cooldownSeconds: 300, timeoutSeconds: 4 } });
   const calls = [];

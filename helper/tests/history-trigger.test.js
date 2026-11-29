@@ -113,6 +113,21 @@ test("triggers require explicit enablement, confirmed UUID matching and type all
   assert.equal(fs.statSync(path.join(dir, "state.json")).mode & 0o077, 0);
 });
 
+test("event type selection applies to both configured actions", (t) => {
+  const dir = temporary(t);
+  const output = [];
+  const config = validateConfig({ targetUuid: uuid, confirmedTargetUuid: uuid,
+    history: { eventTypes: ["chat", "snap"] },
+    trigger: { enabled: true, script: "/tmp/example.sh", shortcut: "Example", eventTypes: ["snap"], cooldownSeconds: 0 } });
+  const triggers = new Triggers(config, path.join(dir, "state.json"), (record) => output.push(record));
+  triggers.handle(event({ event_type: "chat" }));
+  triggers.handle(event({ event_type: "typing" }));
+  triggers.handle(event({ event_type: "snap" }));
+  assert.deepEqual(output.map((record) => [record.event_type, record.trigger_kind, record.status]), [
+    ["snap", "shortcut", "dry_run"], ["snap", "script", "dry_run"]
+  ]);
+});
+
 test("trigger cooldown and nonce dedup survive restart; typing can be explicitly enabled", (t) => {
   const dir = temporary(t);
   const state = path.join(dir, "state.json");
