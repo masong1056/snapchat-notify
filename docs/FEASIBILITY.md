@@ -29,3 +29,17 @@ The page can reload or disappear without an explicit final health message. A ser
 7. Test a new conversation row, same/similar names, and a group if relevant. Confirm UUID mapping and ensure that conversation identity is not mistaken for individual sender identity. Stop or narrow the scope if identity or accuracy is insufficient.
 
 No automation, native companion, SQLite history, or shell/Shortcut execution is included in this phase.
+
+## Notification watcher experiment
+
+**Observed by the user:** Snapchat notifications appear on the Pro in the dedicated Chrome environment, with sender names and bodies such as `Sent you a chat`, `Sent you a snap`, `Calling...`, `Missed call` and `Typing...`. A Chat on an already-combined row can leave both status and timestamp unchanged.
+
+**Untested:** Whether the notification originates in page `Notification`, page `ServiceWorkerRegistration.showNotification`, the service worker's `showNotification`, or another route; whether the debugger can attach early enough; whether `tag` or `data` contains the conversation UUID; and detection and identity accuracy in foreground, background, after reload, or across browser restarts. No live Snapchat run was performed for this helper.
+
+The helper records invocation attempts from hooks and reports which hook observed each attempt. A call may fail or never produce a visible OS notification; a notification may bypass these hooks or occur before attachment. A short-lived service worker may finish before discovery/attachment. Hooks could be overwritten by the site and may be incompatible with future Chrome or Snapchat versions. The same logical notification might be observed more than once at different hook points; per-record nonces are not deduplication across hooks.
+
+Target matching checks UUID-shaped values in notification tag/data before optionally comparing the configured title in memory; neither UUID semantics nor title uniqueness is established. A false `is_target` can mean **unconfirmed**, not confidently another contact. Normal logs contain no title/body/name; `--discovery` stores only a limited allowlist of option keys, their types and lengths. Explicit `--raw` stores title/body separately until purged; raw values may contain previews or names.
+
+Chrome's documented [remote debugging restrictions](https://developer.chrome.com/blog/remote-debugging-port) require a non-default data directory for current Chrome. The debug endpoint is a powerful local control surface. The [CDP target filter](https://raw.githubusercontent.com/ChromeDevTools/devtools-protocol/master/pdl/domains/Target.pdl) filters by type, not URL, so this experiment uses discovery and manual flattened attachment rather than indiscriminate auto-attachment. It verifies URLs before and after attaching, detaches on observed navigation, and hooks check the origin; navigation can race those checks. This is a risk reduction, not a guarantee of atomic isolation.
+
+Controlled evaluation should compare notification events and identities against a separate ground truth for target and non-target contacts, including repeated messages in an already-combined row, calls and missed calls. Record missed and duplicate observations and any observation gap. Do not use the helper as a reliable detector until that experiment establishes its coverage.

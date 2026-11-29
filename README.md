@@ -33,3 +33,74 @@ node --test tests/*.test.js
 
 This runs the local built-in Node test runner; it does not open Snapchat or contact the network. The unit tests do not establish that the current Snapchat page works with this extension.
 
+## Experimental notification watcher
+
+This is a **separate, unverified experiment**; the developer has not run it against Snapchat. It watches notification API calls using Chrome's debugging protocol and records attempts, not proof that a notification was displayed or delivered. It does not navigate, click, open conversations, execute actions, or send messages. It cannot catch events that do not pass through the hooked JavaScript APIs, occurred before attachment, or happened during a disconnect.
+
+**Security:** A Chrome debugging port lets any local process control that browser and access the signed-in profile. The helper connects only to `127.0.0.1:9222` and rejects a different browser WebSocket host; use only the dedicated `~/SnapChrome` profile on a trusted Mac. Closing that dedicated Chrome process closes the port. Never expose or forward the port to a network. The launch script starts a real Chrome browser and opens Snapchat; run it yourself, not as part of the tests.
+
+### Setup and run on the Pro
+
+Run these commands from the root of this repository. Terminal windows must remain open while the experiment runs.
+
+1. Update the branch and check Node.js. The helper requires **Node.js 22.4 or newer**, with the built-in WebSocket; no dependencies need installation.
+
+   ```sh
+   git fetch origin
+   git switch masong1056-snapchat-web-research
+   git pull --ff-only
+   node --version
+   ```
+
+2. Create the local, gitignored configuration and open it for editing:
+
+   ```sh
+   cp helper/config.example.json helper/config.json
+   chmod 600 helper/config.json
+   open -e helper/config.json
+   ```
+
+   Set `targetUuid` to the target conversation UUID from your own testing and optionally set `targetName` to the exact notification title for that person. At least one must be set. Save the JSON and close the editor. The display name remains in this local config; it is not included in the normal log.
+
+3. In the first Terminal window, start the dedicated Chrome profile:
+
+   ```sh
+   sh scripts/start-snap-chrome.sh
+   ```
+
+   Sign in to Snapchat yourself and allow notifications if needed. If that dedicated profile is already running, close its Chrome process first and restart it with this command so the debugging flags take effect. Chrome 136 and newer require a non-default user-data directory for remote debugging. Do not copy credentials or use another person's account.
+
+4. In a second Terminal window, from the same repository root, start the watcher in shape-only discovery mode:
+
+   ```sh
+   node helper/cli.js watch --discovery
+   ```
+
+   Leave it running. It reconnects after Chrome restarts. Look for `cdp-connected`, `target-attached`, and `hook-installed` records; `hook-unavailable` or `hook-install-failed` means the intended observation point was not installed. Discovery records only allowed option key names, types and lengths, not their values.
+
+5. In a third Terminal window, from the same repository root, follow the local records:
+
+   ```sh
+   node helper/cli.js tail --follow
+   ```
+
+   With a cooperating contact, send a Chat, a Snap and a call, including another Chat while the row already shows `New Chats and Snaps`. Compare the displayed event types, `is_target`, `identity_basis`, and `hook` with your own ground truth. Test a non-target contact too. Press Ctrl+C in each Terminal window to stop its process.
+
+6. To export the retained JSONL log without overwriting an existing file, run from the repository root:
+
+   ```sh
+   node helper/cli.js export "$HOME/Desktop/snap-notification-events.jsonl"
+   ```
+
+The normal log is append-only at `helper/data/events.jsonl`; it is gitignored and contains no notification titles, bodies, or contact names. Contact matching first looks for UUID-shaped values in notification `tag`/`data`; those values have **not** been verified as conversation IDs. Only when no UUID candidate is available does it compare the configured display name in memory. Name collisions and unrelated UUIDs can cause incorrect or unconfirmed matches; `is_target: false` includes unconfirmed identity.
+
+For exceptional troubleshooting only, `node helper/cli.js watch --discovery --raw` explicitly opts into storing notification title and body (up to 512 characters each) in the separate gitignored `helper/data/raw.jsonl`. **These may include names and message previews.** Stop the watcher first, then run `node helper/cli.js purge-raw` from the repository root to delete that file. Exported copies or backups are not removed. Keep the local config, logs and exports private.
+
+The watcher uses target discovery and explicit flattened attachment to Snapchat page/service-worker URLs. CDP's auto-attach filter has no URL restriction, so blanket auto-attach is deliberately not used. A target can navigate between checks; the watcher rechecks and detaches on observed navigation, and injected code independently checks the origin, but this is not an atomic security boundary. Do not use the debugging profile for unrelated browsing.
+
+Run both offline test sets from the repository root with:
+
+```sh
+node --test tests/*.test.js helper/tests/*.test.js
+```
+
