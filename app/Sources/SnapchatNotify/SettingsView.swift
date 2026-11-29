@@ -75,9 +75,11 @@ struct SettingsView: View {
     @State private var document: ConfigDocument?
     @State private var draft: SettingsDraft?
     @State private var error: String?
+    @State private var reviewMessage: String?
     @State private var showReview = false
 
     var body: some View {
+      GeometryReader { geometry in
         ScrollView {
           VStack(alignment: .leading, spacing: 12) {
             Text("Settings").font(.largeTitle.bold())
@@ -86,6 +88,7 @@ struct SettingsView: View {
                  "Nothing is changed until you review and apply. Applying restarts only the watcher; events may be missed during the gap.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             if let error { Text(mode == .simple ? "Settings need attention. Review the details in Advanced." : error).foregroundStyle(.red) }
+            if let reviewMessage { Text(reviewMessage).foregroundStyle(.secondary) }
             if let message = model.operationMessage {
                 Text(mode == .simple ? (model.operationNeedsAttention ? "The last action needs attention." : "Check the current status for the last request.") : message)
                     .foregroundStyle(.secondary)
@@ -104,6 +107,7 @@ struct SettingsView: View {
                              "The selected person is matched using a conversation signal, not a verified identity. Group conversations may be confusing." :
                              "Identified by a notification UUID candidate, not a verified contact ID. Group conversations may be ambiguous.")
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                         Picker("Choose by name", selection: Binding(
                             get: { draft?.targetHandle ?? "" },
                             set: { handle in
@@ -120,26 +124,32 @@ struct SettingsView: View {
                             Button("Discard target change") { draft?.targetHandle = nil; draft?.targetLabel = nil }
                         }
                         Text(mode == .simple ? "Add names or find people in People." :
-                             "Nickname the current target or enable discovery in People to add names.").foregroundStyle(.secondary)
+                             "Nickname the current target or enable discovery in People to add names.")
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                .scrollContentBackground(.hidden)
                 HStack {
                     Button("Reload") { load() }
                     Button("Review changes…") {
                         do {
-                            try document.validate(draft!)
-                            if document.changes(draft!).isEmpty { error = "No settings have changed." }
-                            else { error = nil; showReview = true }
-                        } catch { self.error = error.localizedDescription }
+                            let changes = try document.reviewChanges(draft!)
+                            error = nil
+                            reviewMessage = changes.isEmpty ? "No changes to review." : nil
+                            showReview = !changes.isEmpty
+                        } catch { reviewMessage = nil; self.error = error.localizedDescription }
                     }
                 }.disabled(model.busy || model.contactsLoading || model.migrationBlocked)
             } else {
                 if error == nil { Text("Settings are unavailable until a checkout is selected.").foregroundStyle(.secondary) }
                 Button("Reload settings") { load() }.disabled(model.busy)
             }
-          }.frame(maxWidth: .infinity, alignment: .leading)
+          }.frame(width: geometry.size.width, alignment: .leading)
         }
+      }
         .task(id: model.checkout) { load() }
+        .onChange(of: draft) { reviewMessage = nil }
         .onChange(of: error) { model.settingsLocalError = error != nil }
         .sheet(isPresented: $showReview) {
             if let document, let draft {
@@ -179,6 +189,7 @@ struct SettingsView: View {
             draft = loaded.initial
             model.loadedSettings = loaded.initial
             error = nil
+            reviewMessage = nil
         } catch { document = nil; draft = nil; model.loadedSettings = nil; self.error = error.localizedDescription }
     }
 }
@@ -195,6 +206,7 @@ struct SettingsFields: View {
             } else if !draft.triggerEnabled || draft.triggerDryRun || !draft.script.isEmpty {
                 Text("Automatic actions are \(draft.triggerEnabled ? "on" : "off")\(draft.triggerDryRun ? "; test mode is on" : "")\(draft.script.isEmpty ? "" : "; a script is configured"). Change these in Advanced.")
                     .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             ForEach(choices, id: \.0) { type, label in
                 Toggle(label, isOn: Binding(get: { draft.eventTypes.contains(type) }, set: { enabled in
@@ -206,6 +218,7 @@ struct SettingsFields: View {
                 Text(mode == .simple ? "Other activity types are enabled and will stay enabled. Review details in Advanced." :
                      "Typing or unrecognized triggers are already enabled and will be preserved. Change these in the config file if needed.")
                     .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             TextField("Shortcut name", text: $draft.shortcut)
             if mode == .advanced {

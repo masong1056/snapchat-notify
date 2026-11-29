@@ -75,9 +75,9 @@ struct DashboardView: View {
                                   lineWidth: contrast == .increased ? 2 : 1)
             }
 
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 12) { connectionDetails }
-                VStack(spacing: 10) { connectionDetails }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 110), spacing: 12), count: 3),
+                      alignment: .leading, spacing: 12) {
+                connectionDetails
             }
             sectionLabel("RECENT ACTIVITY")
             ViewThatFits(in: .horizontal) {

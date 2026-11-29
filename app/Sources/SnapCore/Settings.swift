@@ -167,6 +167,11 @@ public struct ConfigDocument {
         }
     }
 
+    public func reviewChanges(_ draft: SettingsDraft) throws -> [SettingChange] {
+        try validate(draft)
+        return changes(draft)
+    }
+
     public func changes(_ draft: SettingsDraft) -> [SettingChange] {
         var result: [SettingChange] = []
         func add<T: Equatable>(_ name: String, _ old: T, _ new: T, _ display: (T) -> String) {

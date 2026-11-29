@@ -586,6 +586,8 @@ struct MenuContent: View {
             openWindow(id: "main")
             NSApplication.shared.activate(ignoringOtherApps: true)
         }
+        Button("Open Settings") { open(.settings) }
+        Button("Open Activity in Advanced") { open(.history) }
         Text(mode == .simple ? "Delivery can’t be confirmed" : "Delivery unverified")
         Divider()
         MenuMonitoringControls()
@@ -593,7 +595,30 @@ struct MenuContent: View {
             Text(mode == .simple ? (model.operationNeedsAttention ? "The last action needs attention." : "Check current status for the last request.") : message)
         }
         Divider()
+        Text("Quitting the app does not stop monitoring.")
         Button("Quit app") { NSApplication.shared.terminate(nil) }
+    }
+
+    private func open(_ section: AppSection) {
+        model.navigationRequest = section
+        if let window = NSApplication.shared.windows.first(where: { $0.title == "Snapchat Notify" }) {
+            window.makeKeyAndOrderFront(nil)
+        } else {
+            openWindow(id: "main")
+        }
+        NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+}
+
+private struct NoticeRegionLayout: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let size = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? size.width, height: min(size.height, 180))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
+        subviews[1].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }
 
@@ -620,10 +645,8 @@ struct MainView: View {
         }
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-          ScrollView {
-           VStack(spacing: 6) {
+    private var notices: some View {
+        VStack(spacing: 6) {
             if model.fixtureMode {
                 Text("FIXTURE MODE — simulated probes; not live monitoring")
                     .font(.system(size: 12, weight: .semibold))
@@ -699,8 +722,16 @@ struct MainView: View {
                     attention("Contacts need attention.", destination: .contacts)
                 }
             }
-           }.padding(.horizontal, 12).padding(.top, 8)
-          }.fixedSize(horizontal: false, vertical: true).frame(maxHeight: 180)
+        }
+        .padding(.horizontal, 12)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+          NoticeRegionLayout {
+              notices.fixedSize(horizontal: false, vertical: true).hidden().accessibilityHidden(true)
+              ScrollView { notices }
+          }
             .background(Color(violetRGB: palette.canvas))
             NavigationSplitView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -747,26 +778,37 @@ struct MainView: View {
                             Button("Choose folder…") { model.chooseCheckout() }
                         }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity)
                     } else {
-                        ZStack {
-                            if selection != .settings {
-                                Group {
-                                    switch selection {
-                                    case .history: HistoryView()
-                                    case .diagnostics: DiagnosticsView()
-                                    case .contacts: ContactsView(mode: mode, chooseTarget: { selection = .settings })
-                                    default: DashboardView(mode: mode)
+                        GeometryReader { geometry in
+                            ZStack {
+                                if selection != .settings {
+                                    Group {
+                                        switch selection {
+                                        case .history: HistoryView()
+                                        case .diagnostics: DiagnosticsView()
+                                        case .contacts: ContactsView(mode: mode, chooseTarget: { selection = .settings })
+                                        default: DashboardView(mode: mode)
+                                        }
                                     }
+                                    .frame(width: max(0, geometry.size.width - 48),
+                                           height: max(0, geometry.size.height - 48), alignment: .topLeading)
                                 }
+                                SettingsView(mode: mode)
+                                    .frame(width: max(0, geometry.size.width - 48),
+                                           height: max(0, geometry.size.height - 48), alignment: .topLeading)
+                                    .opacity(selection == .settings ? 1 : 0)
+                                    .allowsHitTesting(selection == .settings)
+                                    .accessibilityHidden(selection != .settings)
                             }
-                            SettingsView(mode: mode)
-                                .opacity(selection == .settings ? 1 : 0)
-                                .allowsHitTesting(selection == .settings)
-                                .accessibilityHidden(selection != .settings)
-                        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            .background(selection == .dashboard ? Color(violetRGB: palette.canvas) : Color.clear)
+                            .frame(width: max(0, geometry.size.width - 48),
+                                   height: max(0, geometry.size.height - 48), alignment: .topLeading)
+                            .padding(24)
+                        }
+                        .background(Color(violetRGB: palette.canvas))
                     }
                 }
         }
+        .toolbarBackground(Color(violetRGB: palette.canvas), for: .windowToolbar)
+        .toolbarBackground(.visible, for: .windowToolbar)
         .onAppear {
             if !explanationSeen { showExplanation = true }
             if model.fixtureMode,
@@ -774,16 +816,13 @@ struct MainView: View {
                let section = AppSection(rawValue: name) {
                 selection = InterfaceNavigation.landing(section, in: mode)
             }
+            applyNavigationRequest()
         }
         .onChange(of: modeValue) {
             selection = InterfaceNavigation.landing(selection, in: mode)
         }
         .onChange(of: model.navigationRequest) {
-            guard let requested = model.navigationRequest else { return }
-            let (nextMode, section) = InterfaceNavigation.navigate(to: requested, in: mode)
-            modeValue = nextMode.rawValue
-            selection = section
-            model.navigationRequest = nil
+            applyNavigationRequest()
         }
         .onChange(of: model.modeRequest) {
             guard let requested = model.modeRequest else { return }
@@ -796,6 +835,14 @@ struct MainView: View {
         } message: {
             Text("Simple keeps everyday controls together. Switch to Advanced in the sidebar for activity, diagnostics and detailed settings. Monitoring does not change.")
         }
+    }
+
+    private func applyNavigationRequest() {
+        guard let requested = model.navigationRequest else { return }
+        let (nextMode, section) = InterfaceNavigation.navigate(to: requested, in: mode)
+        modeValue = nextMode.rawValue
+        selection = section
+        model.navigationRequest = nil
     }
 }
 
@@ -828,17 +875,10 @@ struct HistoryView: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("History").font(.largeTitle.bold())
-            HStack {
-                Picker("Event", selection: $model.filter) {
-                    Text("All").tag(EventType?.none)
-                    ForEach(EventType.allCases) { type in Text(type.label).tag(Optional(type)) }
-                }.frame(width: 200)
-                Picker("Order", selection: $model.newestFirst) {
-                    Text("Newest first").tag(true)
-                    Text("Oldest first").tag(false)
-                }.frame(width: 200)
-                Toggle("Health", isOn: $model.showHealth)
+            Text("Activity").font(.largeTitle.bold())
+            ViewThatFits(in: .horizontal) {
+                HStack { filters }
+                VStack(alignment: .leading) { filters }
             }
             .onChange(of: model.filter) { Task { await model.refresh() } }
             .onChange(of: model.newestFirst) { Task { await model.refresh() } }
@@ -862,13 +902,27 @@ struct HistoryView: View {
                             ForEach(history.health) { row in
                                 Text("\(dateText(row.observedAt)) • \(row.label)\(row.gapDuration.map { " • \(durationText($0))" } ?? "")")
                             }
+
                         }
                     }
                 }
+                .scrollContentBackground(.hidden)
             } else if model.historyError == nil {
                 ProgressView("Loading history…")
             }
         }
+    }
+
+    @ViewBuilder private var filters: some View {
+        Picker("Event", selection: $model.filter) {
+            Text("All").tag(EventType?.none)
+            ForEach(EventType.allCases) { type in Text(type.label).tag(Optional(type)) }
+        }.frame(width: 200)
+        Picker("Order", selection: $model.newestFirst) {
+            Text("Newest first").tag(true)
+            Text("Oldest first").tag(false)
+        }.frame(width: 200)
+        Toggle("Health", isOn: $model.showHealth)
     }
 }
 

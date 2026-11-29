@@ -39,24 +39,16 @@ struct ContactsView: View {
                 if let error = model.contactsError {
                     Text(mode == .simple ? "People are unavailable. Review the details in Advanced." : error).foregroundStyle(.red)
                 }
-                HStack {
-                    Picker(mode == .simple ? "Find people for" : "Discovery duration", selection: $duration) {
-                        Text("10 minutes").tag(10)
-                        Text("1 hour").tag(60)
-                        Text("24 hours").tag(1440)
-                    }.frame(width: 240)
-                    if model.discoveryActive {
-                        Button(mode == .simple ? "Stop finding people" : "Stop discovery") { Task { await model.runContacts("stop") } }
-                    } else {
-                        Button(mode == .simple ? "Find people" : "Start discovery") { Task { await model.runContacts("start", minutes: duration) } }
-                    }
+                ViewThatFits(in: .horizontal) {
+                    HStack { discoveryControls }
+                    VStack(alignment: .leading) { discoveryControls }
                 }.disabled(model.busy || model.contactsLoading || model.fixtureMode || model.migrationBlocked)
-                HStack {
-                    Button(mode == .simple ? "Nickname selected person…" : "Nickname current target…") { editing = nil; input = ""; editorOpen = true }
-                    Button(mode == .simple ? "Choose person…" : "Choose target…", action: chooseTarget)
-                    Button("Forget all…") { forgetAll = true }
-                        .disabled(model.contacts?.contacts.isEmpty != false)
-                    Button("Refresh") { Task { await model.refreshContacts() } }
+                ViewThatFits(in: .horizontal) {
+                    HStack { contactControls }
+                    VStack(alignment: .leading) {
+                        HStack { nicknameAndChoose }
+                        HStack { forgetAndRefresh }
+                    }
                 }.disabled(model.busy || model.contactsLoading || model.fixtureMode || model.migrationBlocked)
                 Text(mode == .simple ?
                      "Unselected people without a nickname are removed after 14 days. Selected and nicknamed people stay until forgotten. Forgetting doesn’t change your selected person or actions." :
@@ -131,5 +123,34 @@ struct ContactsView: View {
             Text(mode == .simple ? "All saved names and activity labels will be removed. Your selected person won’t change." :
                  "All stored names, candidates and local history labels will be removed. The configured target is not changed.")
         }
+    }
+
+    @ViewBuilder private var discoveryControls: some View {
+        Picker(mode == .simple ? "Find people for" : "Discovery duration", selection: $duration) {
+            Text("10 minutes").tag(10)
+            Text("1 hour").tag(60)
+            Text("24 hours").tag(1440)
+        }.frame(width: 240)
+        if model.discoveryActive {
+            Button(mode == .simple ? "Stop finding people" : "Stop discovery") { Task { await model.runContacts("stop") } }
+        } else {
+            Button(mode == .simple ? "Find people" : "Start discovery") { Task { await model.runContacts("start", minutes: duration) } }
+        }
+    }
+
+    @ViewBuilder private var contactControls: some View {
+        nicknameAndChoose
+        forgetAndRefresh
+    }
+
+    @ViewBuilder private var nicknameAndChoose: some View {
+        Button(mode == .simple ? "Nickname selected person…" : "Nickname current target…") { editing = nil; input = ""; editorOpen = true }
+        Button(mode == .simple ? "Choose person…" : "Choose target…", action: chooseTarget)
+    }
+
+    @ViewBuilder private var forgetAndRefresh: some View {
+        Button("Forget all…") { forgetAll = true }
+            .disabled(model.contacts?.contacts.isEmpty != false)
+        Button("Refresh") { Task { await model.refreshContacts() } }
     }
 }

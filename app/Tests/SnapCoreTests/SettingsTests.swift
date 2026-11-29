@@ -61,6 +61,18 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("helper/config.json")), doc.original)
     }
 
+    func testReviewDistinguishesUnchangedEditedAndInvalidDrafts() throws {
+        let (_, store) = try fixture()
+        try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111"}"#.utf8).write(to: store.config)
+        let document = try store.load()
+        XCTAssertTrue(try document.reviewChanges(document.initial).isEmpty)
+        var draft = document.initial
+        draft.gap = "55"
+        XCTAssertEqual(try document.reviewChanges(draft).map(\.field), ["Gap threshold"])
+        draft.gap = "invalid"
+        XCTAssertThrowsError(try document.reviewChanges(draft))
+    }
+
     func testUnknownKeysAreNotDroppedButBackendRejectsSave() throws {
         let (_, store) = try fixture()
         let doc = try store.load()
