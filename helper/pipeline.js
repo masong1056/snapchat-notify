@@ -35,7 +35,7 @@ class Pipeline {
     }
   }
 
-  record(record, raw = false) {
+  record(record, raw = false, sender) {
     if (raw) return appendJsonl(this.rawLog, record);
     const accepted = historyAccepts(record, this.config.history);
     if (record.record_type === "health" && !record.nonce) record = { ...record, nonce: crypto.randomUUID() };
@@ -53,7 +53,7 @@ class Pipeline {
         this.failHistory();
       }
     }
-    if (record.record_type === "event") this.triggers.handle(record);
+    if (record.record_type === "event") this.triggers.handle(record, sender);
     if (labelTarget) {
       try { this.labelEvent(record); } catch { console.error("Could not save the local contact label."); }
     }

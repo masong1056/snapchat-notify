@@ -7,6 +7,20 @@ const crypto = require("node:crypto");
 const { execFile } = require("node:child_process");
 const { EVENT_TYPES, UUID } = require("./config");
 
+function shortcutInput(event, fields, sender) {
+  const input = {};
+  if (fields.includes("sender") && typeof sender === "string") {
+    const name = Array.from(sender.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "")).slice(0, 256).join("").trim();
+    if (name) input.sender = name;
+  }
+  if (fields.includes("activity")) {
+    input.activity = { chat: "Chat", snap: "Snap", calling: "Call", missed_call: "Missed call",
+      typing: "Typing", unrecognized: "Other activity" }[event.event_type];
+  }
+  if (fields.includes("time")) input.time = event.observed_at;
+  return JSON.stringify(input);
+}
+
 class Triggers {
   constructor(config, stateFile, record, execute = execFile) {
     this.config = config;
@@ -53,7 +67,7 @@ class Triggers {
     });
   }
 
-  handle(event) {
+  handle(event, sender) {
     const cfg = this.config.trigger;
     if (!cfg.enabled || event.record_type !== "event" || event.is_target !== true ||
         event.identity_basis !== "uuid-candidate" || !this.config.targetUuid ||
@@ -86,20 +100,22 @@ class Triggers {
       else if (cooling) this.emit(event, action.kind, "skipped_cooldown", id);
       else if (this.running.has(action.kind)) this.emit(event, action.kind, "skipped_overlap", id);
       else if (cfg.dryRun) this.emit(event, action.kind, "dry_run", id);
-      else this.run(event, action, id);
+      else this.run(event, action, id, action.kind === "shortcut" && cfg.shortcutInputFields.length
+        ? shortcutInput(event, cfg.shortcutInputFields, sender) : undefined);
     }
   }
 
-  run(event, action, id) {
+  run(event, action, id, input) {
     this.emit(event, action.kind, "started", id);
     this.running.add(action.kind);
     const start = Date.now();
     let resolvePending;
+    let inputFailed = false;
     const pending = new Promise((resolve) => { resolvePending = resolve; });
     this.pending.add(pending);
     const finish = (error) => {
-      const status = !error ? "success" : error.killed && error.signal === "SIGKILL" ? "timeout" : "failure";
-      const exitCode = !error ? 0 : Number.isInteger(error.code) ? error.code : null;
+      const status = error?.killed && error.signal === "SIGKILL" ? "timeout" : error || inputFailed ? "failure" : "success";
+      const exitCode = !error && !inputFailed ? 0 : Number.isInteger(error?.code) ? error.code : null;
       try {
         this.emit(event, action.kind, status, id, exitCode, Math.max(0, Date.now() - start));
       } catch {
@@ -127,9 +143,13 @@ class Triggers {
     }
     if (child.stdin) {
       child.stdin.on("error", (error) => {
-        if (error.code !== "EPIPE") console.error("Could not close trigger stdin.");
+        if (input !== undefined) inputFailed = true;
+        if (input !== undefined || error.code !== "EPIPE") console.error("Could not write trigger input.");
       });
-      child.stdin.end();
+      child.stdin.end(input);
+    } else if (input !== undefined) {
+      inputFailed = true;
+      console.error("Could not write trigger input.");
     }
   }
 

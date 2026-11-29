@@ -197,7 +197,11 @@ class CdpWatcher {
         }
         try {
           if (!discovering) {
-            this.record(result.record);
+            const trigger = this.config.trigger;
+            const sender = result.record.is_target && result.record.identity_basis === "uuid-candidate" &&
+              trigger?.enabled && !trigger.dryRun && trigger.shortcut &&
+              trigger.shortcutInputFields.includes("sender") && typeof payload.title === "string" ? payload.title.slice(0, 512) : undefined;
+            this.record(result.record, undefined, sender);
             if (result.raw) this.record(result.raw, true);
           }
         } catch {

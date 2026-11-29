@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const EVENT_TYPES = Object.freeze(["chat", "snap", "calling", "missed_call", "typing", "unrecognized"]);
+const SHORTCUT_INPUT_FIELDS = Object.freeze(["sender", "activity", "time"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function object(value, label, keys) {
@@ -49,7 +50,7 @@ function validateConfig(input) {
   const confirmedTargetUuid = text(input.confirmedTargetUuid, "confirmedTargetUuid", 36).toLowerCase();
   if (confirmedTargetUuid && !UUID.test(confirmedTargetUuid)) throw new Error("Invalid confirmedTargetUuid.");
   const h = object(input.history === undefined ? {} : input.history, "history", ["targetOnly", "eventTypes", "retentionDays", "jsonlAll"]);
-  const t = object(input.trigger === undefined ? {} : input.trigger, "trigger", ["enabled", "dryRun", "eventTypes", "cooldownSeconds", "timeoutSeconds", "shortcut", "script"]);
+  const t = object(input.trigger === undefined ? {} : input.trigger, "trigger", ["enabled", "dryRun", "eventTypes", "cooldownSeconds", "timeoutSeconds", "shortcut", "script", "shortcutInputFields"]);
   const m = object(input.monitor === undefined ? {} : input.monitor, "monitor", ["gapSeconds", "alerts"]);
   const a = object(m.alerts === undefined ? {} : m.alerts, "monitor.alerts", ["enabled", "dryRun", "cooldownSeconds", "timeoutSeconds"]);
   const history = {
@@ -65,8 +66,15 @@ function validateConfig(input) {
     cooldownSeconds: integer(t.cooldownSeconds, 30, 0, 86400, "trigger.cooldownSeconds"),
     timeoutSeconds: integer(t.timeoutSeconds, 30, 1, 3600, "trigger.timeoutSeconds"),
     shortcut: text(t.shortcut, "trigger.shortcut", 256),
-    script: text(t.script, "trigger.script", 4096)
+    script: text(t.script, "trigger.script", 4096),
+    shortcutInputFields: t.shortcutInputFields === undefined ? [] : t.shortcutInputFields
   };
+  if (!Array.isArray(trigger.shortcutInputFields) ||
+      trigger.shortcutInputFields.some((field) => !SHORTCUT_INPUT_FIELDS.includes(field)) ||
+      new Set(trigger.shortcutInputFields).size !== trigger.shortcutInputFields.length) {
+    throw new Error("Invalid trigger.shortcutInputFields.");
+  }
+  trigger.shortcutInputFields = [...trigger.shortcutInputFields];
   const monitor = {
     gapSeconds: integer(m.gapSeconds, 120, 1, 86400, "monitor.gapSeconds"),
     alerts: {

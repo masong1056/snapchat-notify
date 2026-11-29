@@ -34,6 +34,7 @@ test("configuration is backward-compatible, quiet by default and rejects unsafe 
   assert.equal(config.history.jsonlAll, true);
   assert.equal(config.trigger.enabled, false);
   assert.equal(config.trigger.dryRun, true);
+  assert.deepEqual(config.trigger.shortcutInputFields, []);
   assert.equal(config.trigger.eventTypes.includes("typing"), false);
   assert.equal(historyAccepts(event({ is_target: false }), config.history), false);
   assert.equal(historyAccepts(event({ is_target: true }), config.history), true);
@@ -51,6 +52,93 @@ test("configuration is backward-compatible, quiet by default and rejects unsafe 
     { targetUuid: uuid, monitor: { alerts: { unknown: true } } },
     { targetUuid: uuid, typo: true }
   ]) assert.throws(() => validateConfig(input));
+});
+
+test("selected Shortcut details are sent only on stdin and never stored with records", async (t) => {
+  const dir = temporary(t);
+  const config = validateConfig({ targetUuid: uuid, confirmedTargetUuid: uuid, trigger: {
+    enabled: true, dryRun: false, shortcut: "Example", script: "/tmp/example.sh", cooldownSeconds: 0,
+    shortcutInputFields: ["sender", "activity", "time"]
+  } });
+  const calls = [];
+  const callbacks = [];
+  class MemoryHistory { insert(record) { assert.equal(JSON.stringify(record).includes("Avery"), false); } close() {} }
+  const log = path.join(dir, "events.jsonl");
+  const pipeline = new Pipeline({ config, log, rawLog: path.join(dir, "raw.jsonl"),
+    database: path.join(dir, "history.sqlite"), stateFile: path.join(dir, "state.json"), HistoryImpl: MemoryHistory,
+    execute: (file, args, options, done) => {
+      const stdin = new PassThrough();
+      let input = "";
+      stdin.on("data", (chunk) => { input += chunk; });
+      calls.push({ file, args, options, input: () => input });
+      callbacks.push(done);
+      return { stdin };
+    } });
+  const source = event({ event_type: "snap", observed_at: "2026-01-01T12:00:00.000Z" });
+  pipeline.record(source, false, "Avery\u202e\"; echo unsafe");
+  assert.deepEqual(JSON.parse(calls[0].input()), {
+    sender: "Avery\"; echo unsafe", activity: "Snap", time: source.observed_at
+  });
+  assert.equal(calls[1].input(), "");
+  assert.deepEqual(calls[0].args, ["run", "Example"]);
+  assert.equal(JSON.stringify(calls[0].options.env).includes("Avery"), false);
+  callbacks.forEach((done) => done(null));
+  await pipeline.close();
+  for (const file of [log, path.join(dir, "state.json")]) {
+    assert.equal(fs.readFileSync(file, "utf8").includes("Avery"), false);
+  }
+});
+
+test("Shortcut inputs are opt-in, omit unavailable names and never run in dry run", async (t) => {
+  const dir = temporary(t);
+  const calls = [];
+  const callbacks = [];
+  const execute = (file, args, options, done) => {
+    const stdin = new PassThrough();
+    let input = "";
+    stdin.on("data", (chunk) => { input += chunk; });
+    calls.push(() => input);
+    callbacks.push(done);
+    return { stdin };
+  };
+  const make = (trigger) => validateConfig({ targetUuid: uuid, confirmedTargetUuid: uuid,
+    trigger: { enabled: true, shortcut: "Example", cooldownSeconds: 0, ...trigger } });
+  const off = new Triggers(make({ dryRun: false }), path.join(dir, "off.json"), () => {}, execute);
+  off.handle(event(), "Avery");
+  assert.equal(calls[0](), "");
+  callbacks.shift()(null);
+  await off.drain();
+  const selected = new Triggers(make({ dryRun: false, shortcutInputFields: ["sender", "activity"] }),
+    path.join(dir, "selected.json"), () => {}, execute);
+  selected.handle(event({ is_target: false }), "Avery");
+  selected.handle(event({ identity_basis: "display-name" }), "Avery");
+  assert.equal(calls.length, 1);
+  selected.handle(event(), "\u202e\u0000");
+  assert.deepEqual(JSON.parse(calls[1]()), { activity: "Chat" });
+  callbacks.shift()(null);
+  await selected.drain();
+  const dry = new Triggers(make({ dryRun: true, shortcutInputFields: ["sender"] }),
+    path.join(dir, "dry.json"), () => {}, execute);
+  dry.handle(event(), "Avery");
+  assert.equal(calls.length, 2);
+});
+
+test("failed Shortcut stdin reports failure without exposing the input", async (t) => {
+  const dir = temporary(t);
+  const records = [];
+  let done;
+  const stdin = new PassThrough();
+  const config = validateConfig({ targetUuid: uuid, confirmedTargetUuid: uuid, trigger: {
+    enabled: true, dryRun: false, shortcut: "Example", shortcutInputFields: ["sender"]
+  } });
+  const triggers = new Triggers(config, path.join(dir, "state.json"), (record) => records.push(record),
+    (file, args, options, callback) => { done = callback; return { stdin }; });
+  triggers.handle(event(), "Avery");
+  stdin.emit("error", Object.assign(new Error("Avery"), { code: "EPIPE" }));
+  done(null);
+  await triggers.drain();
+  assert.equal(records.at(-1).status, "failure");
+  assert.equal(JSON.stringify(records).includes("Avery"), false);
 });
 
 test("history stores only allowlisted fields, imports idempotently and respects retention", { skip: !sqlite }, async (t) => {

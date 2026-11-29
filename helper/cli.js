@@ -143,7 +143,7 @@ async function main(args) {
       } });
       monitor = new GapMonitor({ config: config.monitor, stateFile: monitorStateFile, record: (record) => pipeline.record(record) });
       console.log("Watching loopback Chrome; notification attempts and health are logged locally. Press Ctrl+C to stop.");
-      const watcher = new CdpWatcher({ config, options, record: (record, raw = false) => pipeline.record(record, raw),
+      const watcher = new CdpWatcher({ config, options, record: (record, raw = false, sender) => pipeline.record(record, raw, sender),
         observe: (payload, isTarget = false) => {
           try {
             return observeNotification(payload, config.targetUuid, contactsFile, discoveryFile, config.history.retentionDays,
@@ -268,7 +268,7 @@ async function main(args) {
         "monitor configuration", "monitor.alerts configuration", "targetUuid", "targetName", "confirmedTargetUuid",
         "history.targetOnly", "history.eventTypes", "history.retentionDays", "history.jsonlAll",
         "trigger.enabled", "trigger.dryRun", "trigger.eventTypes", "trigger.cooldownSeconds", "trigger.timeoutSeconds",
-        "trigger.shortcut", "trigger.script", "monitor.gapSeconds", "monitor.alerts.enabled", "monitor.alerts.dryRun",
+        "trigger.shortcut", "trigger.script", "trigger.shortcutInputFields", "monitor.gapSeconds", "monitor.alerts.enabled", "monitor.alerts.dryRun",
         "monitor.alerts.cooldownSeconds", "monitor.alerts.timeoutSeconds"];
       const allowed = new Set(labels.flatMap((label) => [`Invalid ${label}.`, `${label} must be a boolean.`]));
       for (const message of ["Cannot parse helper/config.json; expected JSON.",

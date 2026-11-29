@@ -15,6 +15,7 @@
     "cooldownSeconds": 30,
     "timeoutSeconds": 30,
     "shortcut": "",
+    "shortcutInputFields": [],
     "script": ""
   },
   "monitor": {
