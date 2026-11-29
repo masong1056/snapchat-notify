@@ -1,0 +1,131 @@
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+const os = require("node:os");
+const crypto = require("node:crypto");
+const { execFile } = require("node:child_process");
+const { EVENT_TYPES, UUID } = require("./config");
+
+class Triggers {
+  constructor(config, stateFile, record, execute = execFile) {
+    this.config = config;
+    this.stateFile = stateFile;
+    this.record = record;
+    this.execute = execute;
+    this.running = new Set();
+    this.pending = new Set();
+    this.state = { nonces: [], lastByType: {} };
+    if (config.trigger.enabled) this.load();
+  }
+
+  load() {
+    try {
+      const state = JSON.parse(fs.readFileSync(this.stateFile, "utf8"));
+      if (!state || !Array.isArray(state.nonces) || state.nonces.some((n) => typeof n !== "string" || !UUID.test(n)) ||
+          !state.lastByType || typeof state.lastByType !== "object" || Array.isArray(state.lastByType) ||
+          Object.entries(state.lastByType).some(([key, value]) => !EVENT_TYPES.includes(key) || !Number.isSafeInteger(value) || value < 0)) {
+        throw new Error("Invalid trigger state.");
+      }
+      this.state = state;
+    } catch (error) {
+      if (error.code !== "ENOENT") throw new Error("Cannot read trigger state; refusing to run triggers.");
+    }
+  }
+
+  save() {
+    fs.mkdirSync(path.dirname(this.stateFile), { recursive: true, mode: 0o700 });
+    const temporary = `${this.stateFile}.${crypto.randomUUID()}.tmp`;
+    try {
+      fs.writeFileSync(temporary, JSON.stringify(this.state), { flag: "wx", mode: 0o600 });
+      fs.renameSync(temporary, this.stateFile);
+    } catch (error) {
+      try { fs.unlinkSync(temporary); } catch (cleanupError) { if (cleanupError.code !== "ENOENT") console.error("Could not remove temporary trigger state."); }
+      throw error;
+    }
+  }
+
+  emit(event, kind, status, attemptId, exitCode = null, duration = null) {
+    this.record({
+      record_type: "trigger", observed_at: new Date().toISOString(), event_type: event.event_type,
+      nonce: event.nonce, attempt_id: attemptId, trigger_kind: kind, status,
+      exit_code: exitCode, duration_ms: duration
+    });
+  }
+
+  handle(event) {
+    const cfg = this.config.trigger;
+    if (!cfg.enabled || event.record_type !== "event" || event.is_target !== true ||
+        event.identity_basis !== "uuid-candidate" || !this.config.targetUuid ||
+        this.config.confirmedTargetUuid !== this.config.targetUuid ||
+        !this.config.history.eventTypes.includes(event.event_type) || !cfg.eventTypes.includes(event.event_type) ||
+        !UUID.test(event.nonce)) return;
+    const actions = [
+      ...(cfg.shortcut ? [{ kind: "shortcut", file: "/usr/bin/shortcuts", args: ["run", cfg.shortcut] }] : []),
+      ...(cfg.script ? [{ kind: "script", file: cfg.script, args: [] }] : [])
+    ];
+    const now = Date.now();
+    const duplicate = this.state.nonces.includes(event.nonce);
+    const cooling = now - (this.state.lastByType[event.event_type] ?? 0) < cfg.cooldownSeconds * 1000;
+    const runnable = actions.some((action) => !this.running.has(action.kind));
+    if (!duplicate) {
+      const previous = this.state;
+      this.state = { nonces: [...previous.nonces, event.nonce].slice(-2000),
+        lastByType: { ...previous.lastByType } };
+      if (!cooling && runnable) this.state.lastByType[event.event_type] = now;
+      try { this.save(); } catch {
+        this.state = previous;
+        for (const action of actions) this.emit(event, action.kind, "state_error", crypto.randomUUID());
+        console.error("Cannot persist trigger state; refusing to run triggers.");
+        return;
+      }
+    }
+    for (const action of actions) {
+      const id = crypto.randomUUID();
+      if (duplicate) this.emit(event, action.kind, "skipped_duplicate", id);
+      else if (cooling) this.emit(event, action.kind, "skipped_cooldown", id);
+      else if (this.running.has(action.kind)) this.emit(event, action.kind, "skipped_overlap", id);
+      else if (cfg.dryRun) this.emit(event, action.kind, "dry_run", id);
+      else this.run(event, action, id);
+    }
+  }
+
+  run(event, action, id) {
+    this.emit(event, action.kind, "started", id);
+    this.running.add(action.kind);
+    const start = Date.now();
+    let resolvePending;
+    const pending = new Promise((resolve) => { resolvePending = resolve; });
+    this.pending.add(pending);
+    const finish = (error) => {
+      const status = !error ? "success" : error.killed && error.signal === "SIGKILL" ? "timeout" : "failure";
+      const exitCode = !error ? 0 : Number.isInteger(error.code) ? error.code : null;
+      try {
+        this.emit(event, action.kind, status, id, exitCode, Math.max(0, Date.now() - start));
+      } catch {
+        console.error("Cannot write trigger outcome to local JSONL.");
+        process.exitCode = 1;
+      } finally {
+        this.running.delete(action.kind);
+        this.pending.delete(pending);
+        resolvePending();
+      }
+    };
+    const env = {
+      PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: os.homedir(), TMPDIR: os.tmpdir(),
+      SNAP_EVENT_TYPE: event.event_type, SNAP_OBSERVED_AT: event.observed_at,
+      SNAP_IS_TARGET: "true", SNAP_NONCE: event.nonce
+    };
+    try {
+      this.execute(action.file, action.args, {
+        env, timeout: this.config.trigger.timeoutSeconds * 1000, killSignal: "SIGKILL", maxBuffer: 65536
+      }, finish);
+    } catch (error) {
+      finish(error);
+    }
+  }
+
+  async drain() { await Promise.all([...this.pending]); }
+}
+
+module.exports = { Triggers };

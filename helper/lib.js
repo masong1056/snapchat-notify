@@ -3,6 +3,7 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const crypto = require("node:crypto");
+const { loadConfig } = require("./config");
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const HOSTS = new Set(["www.snapchat.com", "web.snapchat.com"]);
@@ -35,19 +36,6 @@ function debugWebSocket(value) {
     throw new Error("Refusing non-loopback or unexpected debugging endpoint.");
   }
   return url.href;
-}
-
-function loadConfig(filename) {
-  const contents = fs.readFileSync(filename, "utf8");
-  let config;
-  try { config = JSON.parse(contents); } catch { throw new Error("Cannot parse helper/config.json; expected JSON."); }
-  if (!config || typeof config !== "object" || Array.isArray(config)) throw new Error("Invalid helper/config.json.");
-  const uuid = typeof config.targetUuid === "string" ? config.targetUuid.trim().toLowerCase() : "";
-  const name = typeof config.targetName === "string" ? config.targetName.trim() : "";
-  if ((uuid && !UUID.test(uuid)) || (!uuid && !name)) {
-    throw new Error("Set a valid targetUuid or targetName in helper/config.json.");
-  }
-  return { targetUuid: uuid, targetName: name };
 }
 
 function classify(body) {

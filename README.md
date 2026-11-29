@@ -35,7 +35,7 @@ This runs the local built-in Node test runner; it does not open Snapchat or cont
 
 ## Experimental notification watcher
 
-This is a **separate, unverified experiment**; the developer has not run it against Snapchat. It watches notification API calls using Chrome's debugging protocol and records attempts, not proof that a notification was displayed or delivered. It does not navigate, click, open conversations, execute actions, or send messages. It cannot catch events that do not pass through the hooked JavaScript APIs, occurred before attachment, or happened during a disconnect.
+This is a **separate experiment**. The user observed notification events from two contacts in a controlled live test; the developer has not run it against Snapchat. It watches notification API calls using Chrome's debugging protocol and records attempts, not proof that a notification was displayed or delivered. It does not navigate, click, open conversations, or send messages. Optional user-configured actions are **off by default**. It cannot catch events that do not pass through the hooked JavaScript APIs, occurred before attachment, or happened during a disconnect.
 
 **Security:** A Chrome debugging port lets any local process control that browser and access the signed-in profile. The helper connects only to `127.0.0.1:9222` and rejects a different browser WebSocket host; use only the dedicated `~/SnapChrome` profile on a trusted Mac. Closing that dedicated Chrome process closes the port. Never expose or forward the port to a network. The launch script starts a real Chrome browser and opens Snapchat; run it yourself, not as part of the tests.
 
@@ -43,7 +43,7 @@ This is a **separate, unverified experiment**; the developer has not run it agai
 
 Run these commands from the root of this repository. Terminal windows must remain open while the experiment runs.
 
-1. Update the branch and check Node.js. The helper requires **Node.js 22.4 or newer**, with the built-in WebSocket; no dependencies need installation.
+1. Update the branch and check Node.js. The watcher requires **Node.js 22.4 or newer** with built-in WebSocket. Use **Node.js 22.13 or newer** for built-in SQLite without the experimental SQLite flag; Node 26 on the Pro works. No dependencies need installation.
 
    ```sh
    git fetch origin
@@ -51,6 +51,8 @@ Run these commands from the root of this repository. Terminal windows must remai
    git pull --ff-only
    node --version
    ```
+
+   GitHub authentication may be needed for `git fetch`/`git pull`. Alternatively, transfer a ZIP of the updated branch from the Air and use its extracted repository root; the ZIP does not include your private config or logs.
 
 2. Create the local, gitignored configuration and open it for editing:
 
@@ -60,7 +62,7 @@ Run these commands from the root of this repository. Terminal windows must remai
    open -e helper/config.json
    ```
 
-   The copy command leaves an existing config alone. Set `targetUuid` to the target conversation UUID from your own testing and optionally set `targetName` to the exact notification title for that person. At least one must be set. Save the JSON and close the editor. The display name remains in this local config; it is not included in the normal log.
+   The copy command leaves an existing config alone. Set `targetUuid` to the target conversation UUID from your own testing and optionally set `targetName` to the exact notification title for that person. At least one must be set. Existing configs containing only these fields remain valid and use the safe defaults; add fields from `helper/config.example.json` when changing them. Save valid JSON and close the editor. The display name remains in this local config; it is not included in the normal log.
 
 3. In the first Terminal window, start the dedicated Chrome profile:
 
@@ -86,13 +88,66 @@ Run these commands from the root of this repository. Terminal windows must remai
 
    With a cooperating contact, send a Chat, a Snap and a call, including another Chat while the row already shows `New Chats and Snaps`. Compare the displayed event types, `is_target`, `identity_basis`, and `hook` with your own ground truth. Test a non-target contact too. Press Ctrl+C in each Terminal window to stop its process.
 
-6. To export the retained JSONL log without overwriting an existing file, run from the repository root:
+6. To export the JSONL log without overwriting an existing file, run from the repository root:
 
    ```sh
    node helper/cli.js export "$HOME/Desktop/snap-notification-events.jsonl"
    ```
 
 The normal log is append-only at `helper/data/events.jsonl`; it is gitignored and contains no notification titles, bodies, or contact names. Contact matching first looks for UUID-shaped values in notification `tag`/`data`; those values have **not** been verified as conversation IDs. Only when no UUID candidate is available does it compare the configured display name in memory. Name collisions and unrelated UUIDs can cause incorrect or unconfirmed matches; `is_target: false` includes unconfirmed identity.
+
+### Local history and filtering
+
+The default SQLite history is `helper/data/history.sqlite`. The default `history.targetOnly: true` retains only events matched to the target; `history.eventTypes` controls the types retained and eligible for triggers. Health and trigger records are retained regardless of those filters. `history.retentionDays` defaults to 30, is applied at startup and roughly daily while running, and applies to SQLite only. The existing JSONL remains append-only and records all contacts by default for debugging; set `history.jsonlAll` to `false` to apply the event filters there too. Neither changing filters nor retention retroactively deletes JSONL. Stop and restart the watcher after changing the config.
+
+The SQLite database uses WAL so its CLI can read while the watcher writes. If SQLite is unavailable, locked, corrupt, or fails, the watcher reports `history-error` and keeps eligible records in JSONL; it retries opening SQLite after 30 seconds. History may have gaps until you import. If the database is corrupt, stop the watcher and all history commands, preserve `history.sqlite` and any `history.sqlite-wal` / `history.sqlite-shm` files together outside `helper/data`, then run `history import` to create a fresh database from JSONL. On Node 22.5–22.12, use `node --experimental-sqlite` for SQLite commands and watching. Node 22.4 can watch into JSONL only; its history commands cannot run.
+
+From the repository root, while the watcher is running or stopped:
+
+```sh
+node helper/cli.js status
+node helper/cli.js history list 50
+node helper/cli.js history export json "$HOME/Desktop/snap-history.json"
+node helper/cli.js history export csv "$HOME/Desktop/snap-history.csv"
+node helper/cli.js history import
+```
+
+`status` reports the last connection health, event, and trigger in JSONL, not a guarantee of current connectivity; a crash may leave stale state. History exports refuse to overwrite existing files. `history import` reads the existing JSONL, applies current filters and retention, skips duplicate records, and never executes triggers. It does not assign a contact UUID to old records because their original configuration is unknown. An optional filename after `import` selects another JSONL file. SQLite, JSONL, trigger state, config and exports are private; exports are not automatically deleted.
+
+Only one watcher may run per checkout. A lock prevents multiple watcher processes from executing duplicate actions. A crash or force-quit can leave `helper/data/watch.lock`: inspect it with `cat helper/data/watch.lock`, check its PID with `ps -p PID -o pid=,command=` (replace `PID` with the number in the file), and confirm that no watcher for this checkout is running. Only then remove the stale lock with `rm helper/data/watch.lock` from the repository root. Do not remove it if unsure.
+
+### Safely try automation
+
+**Important:** `uuid-candidate` is not proven to be the conversation ID or sender. A matched candidate can be wrong, especially with groups or changed Snapchat behavior. The user must independently corroborate the UUID and accept this risk before entering it in `confirmedTargetUuid`; otherwise leave triggers disabled. Display-name-only matches never fire triggers. Do not use this experiment for consequential actions or rely on it for complete coverage.
+
+1. From the repository root, create a harmless script that appends only the coarse event type and time to a local test file. The `cat` command below overwrites `~/SnapNotify/test-trigger.sh` if it already exists.
+
+   ```sh
+   mkdir -p "$HOME/SnapNotify"
+   cat > "$HOME/SnapNotify/test-trigger.sh" <<'EOF'
+   #!/bin/sh
+   printf '%s %s\n' "$SNAP_OBSERVED_AT" "$SNAP_EVENT_TYPE" >> "$HOME/SnapNotify/trigger-test.log"
+   EOF
+   chmod 700 "$HOME/SnapNotify/test-trigger.sh"
+   printf '%s\n' "$HOME/SnapNotify/test-trigger.sh"
+   ```
+
+2. Stop the watcher with Ctrl+C. Run `open -e helper/config.json` from the repository root. Add the `confirmedTargetUuid`, `history` and `trigger` fields from `helper/config.example.json` if your older config lacks them. After independently corroborating the target, set `confirmedTargetUuid` to the same UUID as `targetUuid`, `trigger.enabled` to `true`, and `trigger.script` to the **absolute path** printed above. Leave `trigger.shortcut` empty and `trigger.dryRun` **true**. JSON does not expand `~` or `$HOME`. Save the file.
+3. Restart `node helper/cli.js watch --discovery` from the repository root. Have the target send a Chat; run `node helper/cli.js history list 50` or `node helper/cli.js tail` in another Terminal. A `dry_run` trigger record means it would have run; the script was not executed. Confirm a non-target contact does not produce a trigger. If the event is not `identity_basis: "uuid-candidate"` or accuracy is unclear, stop here.
+4. Only after the dry run is satisfactory, stop the watcher, set `trigger.dryRun` to `false`, save, and restart the watcher. Send a target Chat, then inspect the harmless output:
+
+   ```sh
+   cat "$HOME/SnapNotify/trigger-test.log"
+   node helper/cli.js status
+   node helper/cli.js history list 50
+   ```
+
+   A `started` record followed by `success`, `failure`, or `timeout` describes each execution. The default 30-second cooldown is per event type, shared by configured actions, so wait at least 30 seconds between same-type tests.
+5. To try a real Shortcut after reviewing it in the Shortcuts app, stop the watcher, set `trigger.shortcut` to its exact name and `trigger.script` to `""` (or configure both deliberately). Set `trigger.dryRun` back to `true`, restart, and repeat the dry run. Only then set it to `false` and restart to run it. macOS may request permissions. To disable actions, set `trigger.enabled` to `false` and restart.
+
+The trigger defaults to disabled and dry-run, and defaults to Chat, Snap, calling and missed-call events; `typing` runs only if explicitly added to `trigger.eventTypes` and permitted by `history.eventTypes`. Even with `history.targetOnly: false`, triggers require a positive UUID-candidate match and explicit confirmation. Unknown config keys, invalid types, a relative script path, or enabling without a confirmed UUID and action are rejected.
+
+Actions use `execFile` argument arrays, never shell interpolation of notification data. Each action receives only `SNAP_EVENT_TYPE`, `SNAP_OBSERVED_AT`, `SNAP_IS_TARGET`, and `SNAP_NONCE`, plus minimal `HOME`, `PATH`, and `TMPDIR` environment variables. Script/Shortcut output is not saved. A per-type cooldown and the latest 2,000 event nonces persist across restarts; different hooks can report the same underlying activity with different nonces, so the cooldown is not perfect deduplication. Repeated nonces, cooldown and overlapping same-kind actions are logged as skipped. Dry runs also consume cooldown. The configured timeout kills the launched process; it cannot guarantee termination of descendants or an already-started Shortcut, and a crash can leave an attempt without an outcome. SQLite or JSONL logs contain attempts and outcomes but not names or notification text. If trigger state cannot be saved, actions fail closed.
 
 For exceptional troubleshooting only, `node helper/cli.js watch --discovery --raw` explicitly opts into storing notification title and body (up to 512 characters each) in the separate gitignored `helper/data/raw.jsonl`. **These may include names and message previews.** Stop the watcher first, then run `node helper/cli.js purge-raw` from the repository root to delete that file. Exported copies or backups are not removed. Keep the local config, logs and exports private.
 

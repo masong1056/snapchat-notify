@@ -1,0 +1,258 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
+const crypto = require("node:crypto");
+const { execFileSync } = require("node:child_process");
+const { validateConfig, historyAccepts } = require("../config");
+const { History, sanitized, importJsonl, toCsv } = require("../history");
+const { Triggers } = require("../triggers");
+const { Pipeline } = require("../pipeline");
+
+const uuid = "08a90cb8-21a9-5c6a-ac01-951f7277f002";
+const baseConfig = () => validateConfig({ targetUuid: uuid });
+const event = (fields = {}) => ({
+  record_type: "event", observed_at: new Date().toISOString(), event_type: "chat",
+  is_target: true, identity_basis: "uuid-candidate", confidence: "hook-observed",
+  source: "cdp-notification", hook: "page-show-notification", nonce: crypto.randomUUID(), ...fields
+});
+const temporary = (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "snap-history-test-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+};
+let sqlite = true;
+try { require("node:sqlite"); } catch { sqlite = false; }
+
+test("configuration is backward-compatible, quiet by default and rejects unsafe values", () => {
+  const config = baseConfig();
+  assert.equal(config.history.targetOnly, true);
+  assert.equal(config.history.jsonlAll, true);
+  assert.equal(config.trigger.enabled, false);
+  assert.equal(config.trigger.dryRun, true);
+  assert.equal(config.trigger.eventTypes.includes("typing"), false);
+  assert.equal(historyAccepts(event({ is_target: false }), config.history), false);
+  assert.equal(historyAccepts(event({ is_target: true }), config.history), true);
+  for (const input of [
+    { targetUuid: uuid, trigger: { enabled: "true" } },
+    { targetUuid: uuid, history: null },
+    { targetUuid: uuid, trigger: { eventTypes: ["other"] } },
+    { targetUuid: uuid, trigger: { script: "relative.sh" } },
+    { targetUuid: uuid, trigger: { enabled: true, script: "/tmp/example.sh" } },
+    { targetUuid: uuid, confirmedTargetUuid: uuid, trigger: { enabled: true } },
+    { targetUuid: uuid, confirmedTargetUuid: "08a90cb8-21a9-5c6a-ac01-951f7277f003", trigger: { enabled: true, script: "/tmp/example.sh" } },
+    { targetUuid: uuid, history: { retentionDays: 0 } },
+    { targetUuid: uuid, typo: true }
+  ]) assert.throws(() => validateConfig(input));
+});
+
+test("history stores only allowlisted fields, imports idempotently and respects retention", { skip: !sqlite }, async (t) => {
+  const dir = temporary(t);
+  const history = new History(path.join(dir, "history.sqlite"), 30);
+  t.after(() => history.close());
+  const source = event({ title: "secret sender", body: "secret message", shape: { arbitrary: "secret" } });
+  const old = event({ observed_at: new Date(Date.now() - 31 * 86400000).toISOString() });
+  const other = event({ is_target: false });
+  const health = { record_type: "health", observed_at: source.observed_at, health: "cdp-connected", title: "secret" };
+  const input = path.join(dir, "events.jsonl");
+  fs.writeFileSync(input, [source, old, other, health].map(JSON.stringify).join("\n") + "\n");
+  assert.deepEqual(await importJsonl(history, input, baseConfig()), { inserted: 2, skipped: 2 });
+  assert.deepEqual(await importJsonl(history, input, baseConfig()), { inserted: 0, skipped: 4 });
+  const records = history.list(-1);
+  assert.equal(records.length, 2);
+  assert.equal(records.find((item) => item.record_type === "event").contact_uuid, null);
+  assert.equal(JSON.stringify(records).includes("secret"), false);
+  assert.equal(toCsv(records).includes("secret"), false);
+  assert.equal(sanitized({ ...source, hook: "secret" }), null);
+  assert.equal(history.insert(event(), uuid), true);
+  assert.equal(history.list(-1).find((item) => item.contact_uuid === uuid).is_target, true);
+  history.prune(Date.now() + 31 * 86400000);
+  assert.equal(history.list(-1).length, 0);
+});
+
+test("SQLite errors preserve JSONL, and filtered records remain available for debugging", async (t) => {
+  const dir = temporary(t);
+  const config = baseConfig();
+  class UnavailableHistory { constructor() { throw new Error("locked"); } }
+  const log = path.join(dir, "events.jsonl");
+  const pipeline = new Pipeline({ config, log, rawLog: path.join(dir, "raw.jsonl"),
+    database: path.join(dir, "history.sqlite"), stateFile: path.join(dir, "state.json"), HistoryImpl: UnavailableHistory });
+  const target = event();
+  const other = event({ is_target: false });
+  pipeline.record(target);
+  pipeline.record(other);
+  await pipeline.close();
+  const records = fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse);
+  assert.equal(records[0].health, "history-error");
+  assert.deepEqual(records.slice(1).map((item) => item.nonce), [target.nonce, other.nonce]);
+  assert.equal(JSON.stringify(records).includes("locked"), false);
+});
+
+test("triggers require explicit enablement, confirmed UUID matching and type allowlists", (t) => {
+  const dir = temporary(t);
+  const output = [];
+  const enabled = validateConfig({ targetUuid: uuid, confirmedTargetUuid: uuid,
+    history: { eventTypes: ["chat", "typing"] },
+    trigger: { enabled: true, script: "/tmp/example.sh", cooldownSeconds: 0 } });
+  const triggers = new Triggers(enabled, path.join(dir, "state.json"), (record) => output.push(record),
+    () => assert.fail("dry-run must not execute"));
+  triggers.handle(event({ identity_basis: "display-name" }));
+  triggers.handle(event({ is_target: false }));
+  triggers.handle(event({ event_type: "typing" }));
+  triggers.handle(event({ event_type: "snap" }));
+  assert.equal(output.length, 0);
+  triggers.handle(event());
+  assert.equal(output[0].status, "dry_run");
+  assert.equal(fs.statSync(path.join(dir, "state.json")).mode & 0o077, 0);
+});
+
+test("trigger cooldown and nonce dedup survive restart; typing can be explicitly enabled", (t) => {
+  const dir = temporary(t);
+  const state = path.join(dir, "state.json");
+  const config = validateConfig({ targetUuid: uuid, confirmedTargetUuid: uuid,
+    trigger: { enabled: true, script: "/tmp/example.sh", eventTypes: ["chat", "typing"], cooldownSeconds: 30 } });
+  const output = [];
+  const record = (item) => output.push(item);
+  const first = event();
+  new Triggers(config, state, record).handle(first);
+  const restarted = new Triggers(config, state, record);
+  restarted.handle(first);
+  restarted.handle(event());
+  restarted.handle(event({ event_type: "typing" }));
+  assert.deepEqual(output.map((item) => item.status), ["dry_run", "skipped_duplicate", "skipped_cooldown", "dry_run"]);
+});
+
+test("real triggers use argv and restricted environment, refuse overlap and record outcomes", async (t) => {
+  const dir = temporary(t);
+  const output = [];
+  const callbacks = [];
+  const config = validateConfig({ targetUuid: uuid, confirmedTargetUuid: uuid, trigger: {
+    enabled: true, dryRun: false, script: "/tmp/action.sh", shortcut: "Name; not shell",
+    cooldownSeconds: 0, timeoutSeconds: 3
+  } });
+  const calls = [];
+  const execute = (file, args, options, callback) => { calls.push({ file, args, options }); callbacks.push(callback); };
+  const triggers = new Triggers(config, path.join(dir, "state.json"), (record) => output.push(record), execute);
+  const first = event();
+  triggers.handle(first);
+  triggers.handle(event());
+  assert.deepEqual(calls.map((call) => [call.file, call.args]), [
+    ["/usr/bin/shortcuts", ["run", "Name; not shell"]], ["/tmp/action.sh", []]
+  ]);
+  assert.deepEqual(Object.keys(calls[0].options.env).sort(), [
+    "HOME", "PATH", "SNAP_EVENT_TYPE", "SNAP_IS_TARGET", "SNAP_NONCE", "SNAP_OBSERVED_AT", "TMPDIR"
+  ].sort());
+  assert.equal(calls[0].options.timeout, 3000);
+  assert.equal(calls[0].options.killSignal, "SIGKILL");
+  assert.deepEqual(output.map((record) => record.status), ["started", "started", "skipped_overlap", "skipped_overlap"]);
+  callbacks[0](null);
+  callbacks[1]({ killed: true, signal: "SIGKILL" });
+  await triggers.drain();
+  assert.deepEqual(output.slice(-2).map((record) => record.status), ["success", "timeout"]);
+  assert.equal(output.at(-2).exit_code, 0);
+});
+
+test("quiet JSONL excludes filtered events while retaining health", async (t) => {
+  const dir = temporary(t);
+  const config = validateConfig({ targetUuid: uuid, history: { jsonlAll: false, eventTypes: ["chat"] } });
+  class MemoryHistory { insert() {} close() {} }
+  const log = path.join(dir, "events.jsonl");
+  const pipeline = new Pipeline({ config, log, rawLog: path.join(dir, "raw.jsonl"),
+    database: path.join(dir, "history.sqlite"), stateFile: path.join(dir, "state.json"), HistoryImpl: MemoryHistory });
+  pipeline.record(event({ is_target: false }));
+  pipeline.record(event({ event_type: "typing" }));
+  pipeline.record(event());
+  pipeline.record({ record_type: "health", observed_at: new Date().toISOString(), health: "cdp-connected" });
+  await pipeline.close();
+  assert.deepEqual(fs.readFileSync(log, "utf8").trim().split("\n").map((line) => JSON.parse(line).record_type), ["event", "health"]);
+});
+
+test("pipeline writes event before action and persists failed trigger outcome", { skip: !sqlite }, async (t) => {
+  const dir = temporary(t);
+  const config = validateConfig({ targetUuid: uuid, confirmedTargetUuid: uuid,
+    trigger: { enabled: true, dryRun: false, script: "/tmp/example.sh", cooldownSeconds: 0 } });
+  const log = path.join(dir, "events.jsonl");
+  let callback;
+  const pipeline = new Pipeline({ config, log, rawLog: path.join(dir, "raw.jsonl"),
+    database: path.join(dir, "history.sqlite"), stateFile: path.join(dir, "state.json"),
+    execute: (file, args, options, done) => {
+      const before = fs.readFileSync(log, "utf8").trim().split("\n").map(JSON.parse);
+      assert.deepEqual(before.map((record) => record.record_type), ["event", "trigger"]);
+      assert.equal(before[1].status, "started");
+      callback = done;
+    } });
+  pipeline.record(event());
+  callback({ code: 2 });
+  await pipeline.close();
+  const history = new History(path.join(dir, "history.sqlite"), 30);
+  t.after(() => history.close());
+  const failure = history.list().find((record) => record.status === "failure");
+  assert.equal(failure.exit_code, 2);
+  assert.equal(failure.trigger_kind, "script");
+  assert.equal(typeof failure.duration_ms, "number");
+});
+
+test("history and status CLI commands use existing JSONL without overwriting exports", { skip: !sqlite }, (t) => {
+  const dir = temporary(t);
+  const helper = path.join(dir, "helper");
+  fs.mkdirSync(path.join(helper, "data"), { recursive: true });
+  for (const file of ["cli.js", "lib.js", "cdp.js", "hook.js", "config.js", "history.js", "pipeline.js", "triggers.js"]) {
+    fs.copyFileSync(path.join(__dirname, "..", file), path.join(helper, file));
+  }
+  fs.writeFileSync(path.join(helper, "config.json"), JSON.stringify({ targetUuid: uuid }));
+  const target = event();
+  const other = event({ is_target: false });
+  fs.writeFileSync(path.join(helper, "data", "events.jsonl"), [
+    { record_type: "health", observed_at: new Date().toISOString(), health: "cdp-connected" },
+    target, other
+  ].map(JSON.stringify).join("\n") + "\n");
+  const cli = (...args) => execFileSync(process.execPath, [path.join(helper, "cli.js"), ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  assert.match(cli("history", "import"), /Imported 2 records; skipped 1/);
+  assert.equal(JSON.parse(cli("history", "list")).filter((record) => record.record_type === "event").length, 1);
+  const status = JSON.parse(cli("status"));
+  assert.equal(status.connection, "last seen connected");
+  assert.equal(status.last_event.nonce, other.nonce);
+  const exportFile = path.join(dir, "out.csv");
+  cli("history", "export", "csv", exportFile);
+  assert.match(fs.readFileSync(exportFile, "utf8"), /record_type,observed_at/);
+  assert.throws(() => cli("history", "export", "csv", exportFile));
+});
+
+test("trigger state errors fail closed without starting an action", (t) => {
+  const dir = temporary(t);
+  const output = [];
+  const config = validateConfig({ targetUuid: uuid, confirmedTargetUuid: uuid,
+    trigger: { enabled: true, dryRun: false, script: "/tmp/action.sh" } });
+  const triggers = new Triggers(config, path.join(dir, "state.json"), (record) => output.push(record),
+    () => assert.fail("must not execute"));
+  triggers.save = () => { throw new Error("disk full"); };
+  triggers.handle(event());
+  assert.equal(output[0].status, "state_error");
+});
+
+test("actual locked and corrupt databases leave event records in JSONL", { skip: !sqlite }, async (t) => {
+  const dir = temporary(t);
+  const config = baseConfig();
+  const dbFile = path.join(dir, "history.sqlite");
+  const first = new History(dbFile, 30);
+  const pipeline = new Pipeline({ config, log: path.join(dir, "locked.jsonl"), rawLog: path.join(dir, "raw.jsonl"),
+    database: dbFile, stateFile: path.join(dir, "state.json") });
+  first.db.exec("BEGIN IMMEDIATE");
+  const item = event();
+  pipeline.record(item);
+  first.db.exec("ROLLBACK");
+  first.close();
+  await pipeline.close();
+  assert.match(fs.readFileSync(path.join(dir, "locked.jsonl"), "utf8"), new RegExp(item.nonce));
+  const corruptFile = path.join(dir, "corrupt.sqlite");
+  fs.writeFileSync(corruptFile, "not a database");
+  const corrupt = new Pipeline({ config, log: path.join(dir, "corrupt.jsonl"), rawLog: path.join(dir, "raw.jsonl"),
+    database: corruptFile, stateFile: path.join(dir, "state.json") });
+  const next = event();
+  corrupt.record(next);
+  await corrupt.close();
+  assert.match(fs.readFileSync(path.join(dir, "corrupt.jsonl"), "utf8"), new RegExp(next.nonce));
+});

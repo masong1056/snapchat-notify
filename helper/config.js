@@ -1,0 +1,87 @@
+"use strict";
+
+const fs = require("node:fs");
+const path = require("node:path");
+
+const EVENT_TYPES = Object.freeze(["chat", "snap", "calling", "missed_call", "typing", "unrecognized"]);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function object(value, label, keys) {
+  if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some((key) => !keys.includes(key))) {
+    throw new Error(`Invalid ${label} configuration.`);
+  }
+  return value;
+}
+
+function boolean(value, fallback, label) {
+  if (value === undefined) return fallback;
+  if (typeof value !== "boolean") throw new Error(`${label} must be a boolean.`);
+  return value;
+}
+
+function integer(value, fallback, min, max, label) {
+  if (value === undefined) return fallback;
+  if (!Number.isInteger(value) || value < min || value > max) throw new Error(`Invalid ${label}.`);
+  return value;
+}
+
+function types(value, fallback, label) {
+  if (value === undefined) return [...fallback];
+  if (!Array.isArray(value) || value.some((type) => !EVENT_TYPES.includes(type)) || new Set(value).size !== value.length) {
+    throw new Error(`Invalid ${label}.`);
+  }
+  return [...value];
+}
+
+function text(value, label, max) {
+  if (value === undefined) return "";
+  if (typeof value !== "string" || value.length > max || /[\u0000\r\n]/.test(value)) throw new Error(`Invalid ${label}.`);
+  return value.trim();
+}
+
+function validateConfig(input) {
+  object(input, "root", ["targetUuid", "targetName", "confirmedTargetUuid", "history", "trigger"]);
+  const targetUuid = text(input.targetUuid, "targetUuid", 36).toLowerCase();
+  const targetName = text(input.targetName, "targetName", 256);
+  if ((targetUuid && !UUID.test(targetUuid)) || (!targetUuid && !targetName)) {
+    throw new Error("Set a valid targetUuid or targetName in helper/config.json.");
+  }
+  const confirmedTargetUuid = text(input.confirmedTargetUuid, "confirmedTargetUuid", 36).toLowerCase();
+  if (confirmedTargetUuid && !UUID.test(confirmedTargetUuid)) throw new Error("Invalid confirmedTargetUuid.");
+  const h = object(input.history === undefined ? {} : input.history, "history", ["targetOnly", "eventTypes", "retentionDays", "jsonlAll"]);
+  const t = object(input.trigger === undefined ? {} : input.trigger, "trigger", ["enabled", "dryRun", "eventTypes", "cooldownSeconds", "timeoutSeconds", "shortcut", "script"]);
+  const history = {
+    targetOnly: boolean(h.targetOnly, true, "history.targetOnly"),
+    eventTypes: types(h.eventTypes, EVENT_TYPES, "history.eventTypes"),
+    retentionDays: integer(h.retentionDays, 30, 1, 3650, "history.retentionDays"),
+    jsonlAll: boolean(h.jsonlAll, true, "history.jsonlAll")
+  };
+  const trigger = {
+    enabled: boolean(t.enabled, false, "trigger.enabled"),
+    dryRun: boolean(t.dryRun, true, "trigger.dryRun"),
+    eventTypes: types(t.eventTypes, ["chat", "snap", "calling", "missed_call"], "trigger.eventTypes"),
+    cooldownSeconds: integer(t.cooldownSeconds, 30, 0, 86400, "trigger.cooldownSeconds"),
+    timeoutSeconds: integer(t.timeoutSeconds, 30, 1, 3600, "trigger.timeoutSeconds"),
+    shortcut: text(t.shortcut, "trigger.shortcut", 256),
+    script: text(t.script, "trigger.script", 4096)
+  };
+  if (trigger.script && !path.isAbsolute(trigger.script)) throw new Error("trigger.script must be an absolute path.");
+  if (trigger.enabled && (!targetUuid || confirmedTargetUuid !== targetUuid || (!trigger.shortcut && !trigger.script))) {
+    throw new Error("Enabling triggers requires matching targetUuid and confirmedTargetUuid, and a shortcut or script.");
+  }
+  return { targetUuid, targetName, confirmedTargetUuid, history, trigger };
+}
+
+function loadConfig(filename) {
+  const contents = fs.readFileSync(filename, "utf8");
+  let config;
+  try { config = JSON.parse(contents); } catch { throw new Error("Cannot parse helper/config.json; expected JSON."); }
+  return validateConfig(config);
+}
+
+function historyAccepts(record, history) {
+  return record.record_type !== "event" ||
+    (history.eventTypes.includes(record.event_type) && (!history.targetOnly || record.is_target === true));
+}
+
+module.exports = { EVENT_TYPES, UUID, validateConfig, loadConfig, historyAccepts };

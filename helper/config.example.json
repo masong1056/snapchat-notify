@@ -1,4 +1,20 @@
 {
   "targetUuid": "",
-  "targetName": ""
+  "targetName": "",
+  "confirmedTargetUuid": "",
+  "history": {
+    "targetOnly": true,
+    "eventTypes": ["chat", "snap", "calling", "missed_call", "typing", "unrecognized"],
+    "retentionDays": 30,
+    "jsonlAll": true
+  },
+  "trigger": {
+    "enabled": false,
+    "dryRun": true,
+    "eventTypes": ["chat", "snap", "calling", "missed_call"],
+    "cooldownSeconds": 30,
+    "timeoutSeconds": 30,
+    "shortcut": "",
+    "script": ""
+  }
 }

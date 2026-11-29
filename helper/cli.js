@@ -3,13 +3,63 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { constants } = require("node:fs");
-const { loadConfig, appendJsonl } = require("./lib");
+const crypto = require("node:crypto");
+const readline = require("node:readline");
+const { loadConfig } = require("./lib");
 const { CdpWatcher } = require("./cdp");
+const { History, importJsonl, toCsv } = require("./history");
+const { Pipeline } = require("./pipeline");
 
 const root = __dirname;
 const log = path.join(root, "data", "events.jsonl");
 const rawLog = path.join(root, "data", "raw.jsonl");
-const usage = "Usage: node helper/cli.js watch [--discovery] [--raw] | tail [--follow] | export <new-file> | purge-raw";
+const database = path.join(root, "data", "history.sqlite");
+const stateFile = path.join(root, "data", "trigger-state.json");
+const lockFile = path.join(root, "data", "watch.lock");
+const usage = "Usage: node helper/cli.js watch [--discovery] [--raw] | tail [--follow] | export <new-file> | purge-raw | status | history list [limit] | history export <json|csv> <new-file> | history import [jsonl-file]";
+
+function acquireLock() {
+  fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
+  let fd;
+  try { fd = fs.openSync(lockFile, "wx", 0o600); } catch (error) {
+    if (error.code === "EEXIST") throw new Error("A watcher lock exists. Stop the other watcher or follow the README's stale-lock instructions.");
+    throw error;
+  }
+  const token = crypto.randomUUID();
+  try { fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token })); } catch (error) {
+    fs.closeSync(fd);
+    fs.unlinkSync(lockFile);
+    throw error;
+  }
+  fs.closeSync(fd);
+  return () => {
+    const contents = JSON.parse(fs.readFileSync(lockFile, "utf8"));
+    if (contents.token !== token) throw new Error("Watcher lock changed unexpectedly; not removing it.");
+    fs.unlinkSync(lockFile);
+  };
+}
+
+async function showStatus() {
+  const result = { connection: "unknown", last_connection_health: null, last_event: null, last_trigger: null };
+  try {
+    const lines = readline.createInterface({ input: fs.createReadStream(log), crlfDelay: Infinity });
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      let record;
+      try { record = JSON.parse(line); } catch { throw new Error("Local JSONL contains invalid JSON."); }
+      if (record.record_type === "health" && ["cdp-connected", "disconnected", "watcher-stopped"].includes(record.health)) {
+        result.connection = record.health === "cdp-connected" ? "last seen connected" : "last seen disconnected";
+        result.last_connection_health = { observed_at: record.observed_at, health: record.health };
+      }
+      if (record.record_type === "event") result.last_event = record;
+      if (record.record_type === "trigger") result.last_trigger = record;
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  result.watcher_lock_present = fs.existsSync(lockFile);
+  console.log(JSON.stringify(result, null, 2));
+}
 
 function showTail(follow) {
   const initial = fs.readFileSync(log);
@@ -50,14 +100,20 @@ async function main(args) {
     const config = loadConfig(path.join(root, "config.json"));
     const options = { discovery: rest.includes("--discovery"), raw: rest.includes("--raw") };
     if (options.raw) console.error("WARNING: raw notification titles and bodies will be stored locally in helper/data/raw.jsonl.");
-    console.log("Watching loopback Chrome; notification attempts and health are logged locally. Press Ctrl+C to stop.");
-    const watcher = new CdpWatcher({
-      config, options,
-      record: (record, raw = false) => appendJsonl(raw ? rawLog : log, record)
-    });
-    process.once("SIGINT", () => watcher.stop());
-    process.once("SIGTERM", () => watcher.stop());
-    await watcher.run();
+    const release = acquireLock();
+    let pipeline;
+    try {
+      pipeline = new Pipeline({ config, log, rawLog, database, stateFile });
+      console.log("Watching loopback Chrome; notification attempts and health are logged locally. Press Ctrl+C to stop.");
+      const watcher = new CdpWatcher({ config, options, record: (record, raw = false) => pipeline.record(record, raw) });
+      process.once("SIGINT", () => watcher.stop());
+      process.once("SIGTERM", () => watcher.stop());
+      try { await watcher.run(); } finally {
+        pipeline.record({ record_type: "health", observed_at: new Date().toISOString(), health: "watcher-stopped" });
+      }
+    } finally {
+      try { if (pipeline) await pipeline.close(); } finally { release(); }
+    }
   } else if (command === "tail" && (rest.length === 0 || (rest.length === 1 && rest[0] === "--follow"))) {
     showTail(rest.length === 1);
   } else if (command === "export" && rest.length === 1) {
@@ -71,6 +127,25 @@ async function main(args) {
       if (error.code === "ENOENT") console.log("No local raw notification log exists.");
       else throw error;
     }
+  } else if (command === "status" && rest.length === 0) {
+    await showStatus();
+  } else if (command === "history") {
+    const [action, ...args] = rest;
+    const config = loadConfig(path.join(root, "config.json"));
+    const history = new History(database, config.history.retentionDays);
+    try {
+      if (action === "list" && args.length <= 1 && (!args.length || /^[1-9]\d{0,3}$/.test(args[0]))) {
+        console.log(JSON.stringify(history.list(args.length ? Number(args[0]) : 100), null, 2));
+      } else if (action === "export" && args.length === 2 && ["json", "csv"].includes(args[0])) {
+        const records = history.list(-1);
+        const content = args[0] === "json" ? `${JSON.stringify(records, null, 2)}\n` : toCsv(records);
+        fs.writeFileSync(path.resolve(args[1]), content, { flag: "wx", mode: 0o600 });
+        console.log("Exported SQLite history.");
+      } else if (action === "import" && args.length <= 1) {
+        const result = await importJsonl(history, args.length ? path.resolve(args[0]) : log, config);
+        console.log(`Imported ${result.inserted} records; skipped ${result.skipped} filtered, duplicate, or expired records.`);
+      } else throw new Error(usage);
+    } finally { history.close(); }
   } else {
     throw new Error(usage);
   }
