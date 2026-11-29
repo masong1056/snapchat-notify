@@ -43,7 +43,8 @@ test("worker reload keeps target and dedup records while reinitializing health",
   const event = core.eventForChange(
     { uuid, status: "chat", datetime: firstTime },
     { uuid, status: "snap", datetime: nextTime },
-    nextTime
+    nextTime,
+    () => "00000000-0000-4000-8000-000000000001"
   );
   assert.equal((await send({ kind: "rows", uuids: [uuid], events: [event] }, page)).ok, true);
   send = startWorker(persisted);
@@ -56,5 +57,11 @@ test("worker reload keeps target and dedup records while reinitializing health",
   assert.equal(events[0].status_changed, true);
   assert.equal(events[0].datetime_changed, true);
   assert.equal(result.data.records.filter((record) => record.health === "possible-observation-gap").length, 2);
+  assert.equal((await send({ kind: "clear-log" }, page)).ok, false);
+  assert.equal((await send({ kind: "clear-log" }, app)).ok, true);
+  const cleared = await send({ kind: "get" }, app);
+  assert.equal(cleared.data.records.length, 0);
+  assert.equal(cleared.data.target, uuid);
+  assert.deepEqual(Array.from(cleared.data.observedUuids), [uuid]);
   assert.equal((await send({ kind: "rows", uuids: [], events: [] }, { ...page, url: "https://www.snapchat.com/other" })).ok, false);
 });

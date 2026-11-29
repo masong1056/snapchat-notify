@@ -22,9 +22,15 @@
   <pre id="uuids"></pre>
   <h2>Recent records</h2>
   <button id="refresh" type="button">Reload records</button>
-  <p>Reload records only re-reads the stored log; it does not reload the Snapchat page.</p>
+  <p>Reload records only re-reads the stored log; it does not reload the Snapchat page. Records persist across page reloads and Chrome restarts (up to 2,000); a page reload only retakes the row baseline.</p>
   <button id="json" type="button">Export JSON</button>
   <button id="csv" type="button">Export CSV</button>
+  <button id="clear" type="button">Clear log</button>
+  <div id="confirm-clear" hidden>
+    <p>Delete all stored event and health records? The target and observed UUIDs will be kept.</p>
+    <button id="confirm-clear-yes" type="button">Yes, clear log</button>
+    <button id="confirm-clear-no" type="button">Cancel</button>
+  </div>
   <pre id="records"></pre>
   <script src="popup.js"></script>
 </body>

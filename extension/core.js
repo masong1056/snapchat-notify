@@ -22,8 +22,12 @@
     return typeof value === "string" && UUID.test(value) ? value.toLowerCase() : null;
   }
 
+  function normalizeStatus(value) {
+    return value.trim().replace(/\s+/g, " ").toLowerCase().replace(/[.\u2026\s]+$/u, "");
+  }
+
   function classifyStatus(value) {
-    const normalized = value.trim().replace(/\s+/g, " ").toLowerCase();
+    const normalized = normalizeStatus(value);
     return Object.hasOwn(LABELS, normalized) ? LABELS[normalized] : "unrecognized";
   }
 
@@ -47,14 +51,14 @@
     const classification = classifyStatus(text);
     const result = { uuid, status: classification, datetime: new Date(parsed).toISOString() };
     if (classification === "unrecognized") {
-      result.unknownFingerprint = await fingerprint(text.trim().replace(/\s+/g, " ").toLowerCase());
+      result.unknownFingerprint = await fingerprint(normalizeStatus(text));
     }
     return result;
   }
 
   function dedupKey(row, token) {
     const base = `${row.uuid}|${row.status}|${row.datetime}`;
-    return row.status === "unrecognized" ? `${base}|${token}` : base;
+    return token === undefined ? base : `${base}|${token}`;
   }
 
   function eventForChange(previous, current, observedAt, newToken) {
@@ -78,7 +82,7 @@
       event_type: type,
       source: "chat-list-row",
       confidence,
-      dedup_key: dedupKey(current, current.status === "unrecognized" ? newToken() : undefined),
+      dedup_key: dedupKey(current, statusChanged ? newToken() : undefined),
       status_changed: statusChanged,
       datetime_changed: datetimeChanged,
       status: "new"
@@ -107,7 +111,7 @@
     if (typeof event.dedup_key !== "string") return false;
     const parts = event.dedup_key.split("|");
     if (parts[0] !== event.contact_uuid || !TYPES.has(parts[1])) return false;
-    if (parts[1] === "unrecognized" ? parts.length !== 4 || normalizeUuid(parts[3]) !== parts[3] : parts.length !== 3) return false;
+    if (event.status_changed ? parts.length !== 4 || normalizeUuid(parts[3]) !== parts[3] : parts.length !== 3) return false;
     if (!Number.isFinite(Date.parse(parts[2])) || new Date(parts[2]).toISOString() !== parts[2]) return false;
     return true;
   }

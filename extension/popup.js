@@ -40,6 +40,21 @@ document.getElementById("save").addEventListener("click", async () => {
   }
 });
 document.getElementById("refresh").addEventListener("click", refresh);
+document.getElementById("clear").addEventListener("click", () => {
+  document.getElementById("confirm-clear").hidden = false;
+});
+document.getElementById("confirm-clear-no").addEventListener("click", () => {
+  document.getElementById("confirm-clear").hidden = true;
+});
+document.getElementById("confirm-clear-yes").addEventListener("click", async () => {
+  try {
+    await request({ kind: "clear-log" });
+    document.getElementById("confirm-clear").hidden = true;
+    await refresh();
+  } catch (problem) {
+    error.textContent = problem.message;
+  }
+});
 document.getElementById("json").addEventListener("click", async () => {
   await refresh();
   if (!error.textContent) download(JSON.stringify(data.records, null, 2), "application/json", "chat-list-log.json");

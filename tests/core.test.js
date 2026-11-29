@@ -38,8 +38,8 @@ test("allowlist classifies observed labels and discards unknown text", () => {
     "New Snap": "snap", "new snaps": "snap",
     "New Chats and Snaps": "chat_and_snap", "  NeW  cHaT \n and  sNaPs ": "chat_and_snap",
     "New chats and snap": "chat_and_snap", "New chat and snap": "chat_and_snap",
-    Calling: "calling", "  CALLING ": "calling",
-    "Missed call": "missed_call", "MISSED   CALLS": "missed_call", " Received ": "viewed"
+    Calling: "calling", "  CALLING ": "calling", "Calling...": "calling", "Calling…": "calling", "CALLING. ": "calling",
+    "Missed call": "missed_call", "Missed call…": "missed_call", "MISSED   CALLS...": "missed_call", " Received. ": "viewed"
   };
   for (const [label, expected] of Object.entries(cases)) assert.equal(core.classifyStatus(label), expected);
   assert.equal(core.classifyStatus("secret message"), "unrecognized");
@@ -58,7 +58,7 @@ test("first observations are baseline, later changes emit for all contacts", () 
   assert.deepEqual(baseline.events, []);
   const same = core.diffRows(baseline.state, [row(a, "chat", t1)], t2);
   assert.deepEqual(same.events, []);
-  const changed = core.diffRows(same.state, [row(a, "chat", t2), row(b, "missed_call", t2)], t2);
+  const changed = core.diffRows(same.state, [row(a, "chat", t2), row(b, "missed_call", t2)], t2, token);
   assert.equal(changed.events.length, 2);
   assert.deepEqual(changed.events.map((event) => event.event_type), ["chat", "missed_call"]);
   const records = core.appendUnique([], changed.events, a);
@@ -68,8 +68,8 @@ test("first observations are baseline, later changes emit for all contacts", () 
 
 test("combined state is inferred from a single previous type, otherwise remains combined", () => {
   const combined = row(a, "chat_and_snap", t2);
-  assert.deepEqual([core.eventForChange(row(a, "chat", t1), combined, t2).event_type, core.eventForChange(row(a, "chat", t1), combined, t2).confidence], ["snap", "inferred"]);
-  assert.deepEqual([core.eventForChange(row(a, "snap", t1), combined, t2).event_type, core.eventForChange(row(a, "snap", t1), combined, t2).confidence], ["chat", "inferred"]);
+  assert.deepEqual([core.eventForChange(row(a, "chat", t1), combined, t2, token).event_type, core.eventForChange(row(a, "chat", t1), combined, t2, token).confidence], ["snap", "inferred"]);
+  assert.deepEqual([core.eventForChange(row(a, "snap", t1), combined, t2, token).event_type, core.eventForChange(row(a, "snap", t1), combined, t2, token).confidence], ["chat", "inferred"]);
   assert.deepEqual([core.eventForChange(row(a, "chat_and_snap", t1), combined, t2).event_type, core.eventForChange(row(a, "chat_and_snap", t1), combined, t2).confidence], ["chat_and_snap", "observed-label"]);
 });
 
@@ -107,6 +107,44 @@ test("unchanged combined status and datetime cannot reveal another chat", () => 
   assert.deepEqual(unchanged.events, []);
 });
 
+test("repeated calls with unchanged row time have distinct transition keys", () => {
+  let serial = 0;
+  const nextToken = () => `00000000-0000-4000-8000-${String(++serial).padStart(12, "0")}`;
+  let state = core.diffRows(new Map(), [row(a, "snap", t1)], t1, nextToken).state;
+  const first = core.diffRows(state, [row(a, "calling", t1)], t2, nextToken);
+  state = first.state;
+  assert.equal(first.events[0].event_type, "calling");
+  assert.equal(first.events[0].status_changed, true);
+  assert.equal(first.events[0].datetime_changed, false);
+  assert.equal(core.diffRows(state, [row(a, "calling", t1)], t2, nextToken).events.length, 0);
+  const missed = core.diffRows(state, [row(a, "missed_call", t1)], t2, nextToken);
+  assert.equal(missed.events[0].event_type, "missed_call");
+  assert.equal(missed.events[0].datetime_changed, false);
+  const second = core.diffRows(missed.state, [row(a, "calling", t1)], t3, nextToken);
+  assert.notEqual(first.events[0].dedup_key, second.events[0].dedup_key);
+  assert.equal(core.validEvent(first.events[0]), true);
+  assert.equal(core.validEvent(second.events[0]), true);
+  const saved = core.appendUnique([], [...first.events, ...missed.events, ...second.events, ...second.events], a);
+  assert.equal(saved.filter((event) => event.event_type === "calling").length, 2);
+  assert.equal(core.diffRows(new Map(), [row(a, "calling", t1)], t3, nextToken).events.length, 0);
+});
+
+test("calling punctuation changes are not separate transitions", async () => {
+  const first = await core.parseRow(fakeRow({ text: "Calling..." }), fingerprint);
+  const rerender = await core.parseRow(fakeRow({ text: " calling… " }), fingerprint);
+  const baseline = core.diffRows(new Map(), [first], t1, token);
+  assert.equal(core.diffRows(baseline.state, [rerender], t2, token).events.length, 0);
+});
+
+test("combined state after unread snap infers chat without timestamp change", () => {
+  const event = core.eventForChange(row(a, "snap", t1), row(a, "chat_and_snap", t1), t2, token);
+  assert.equal(event.event_type, "chat");
+  assert.equal(event.confidence, "inferred");
+  assert.equal(event.status_changed, true);
+  assert.equal(event.datetime_changed, false);
+  assert.equal(core.validEvent(event), true);
+});
+
 test("deduplicates stored keys across worker restart and rebaselines page refresh", () => {
   const first = core.eventForChange(row(a, "chat", t1), row(a, "chat", t2), t2);
   const stored = JSON.parse(JSON.stringify(core.appendUnique([], [first, first], a)));
@@ -119,8 +157,9 @@ test("deduplicates stored keys across worker restart and rebaselines page refres
 });
 
 test("rejects malformed or data-bearing event keys", () => {
-  const event = core.eventForChange(row(a, "chat", t1), row(a, "snap", t2), t2);
+  const event = core.eventForChange(row(a, "chat", t1), row(a, "snap", t2), t2, token);
   assert.equal(core.validEvent(event), true);
   assert.equal(core.validEvent({ ...event, dedup_key: `${a}|private preview|${t2}` }), false);
+  assert.equal(core.validEvent({ ...event, dedup_key: `${a}|snap|${t2}` }), false);
   assert.equal(core.validEvent({ ...event, observed_at: "invalid" }), false);
 });

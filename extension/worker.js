@@ -63,6 +63,10 @@ async function handle(message, sender) {
       await MonitorStorage.save({ target });
       return {};
     }
+    if (message.kind === "clear-log") {
+      await MonitorStorage.save({ records: [] });
+      return {};
+    }
   }
   throw new Error("Unauthorized request");
 }
