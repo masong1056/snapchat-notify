@@ -7,6 +7,7 @@ public struct SettingsDraft: Equatable {
     public var triggerDryRun: Bool
     public var eventTypes: [String]
     public var shortcut: String
+    public var shortcutInputFields: [String]
     public var script: String
     public var triggerCooldown: String
     public var triggerTimeout: String
@@ -61,6 +62,7 @@ private func textValue(_ value: Any?, _ fallback: String = "") throws -> String 
     return text
 }
 private let eventOptions = ["chat", "snap", "calling", "missed_call", "typing", "unrecognized"]
+private let shortcutInputOptions = ["sender", "activity", "time"]
 
 public struct ConfigDocument {
     public let original: Data
@@ -79,12 +81,18 @@ public struct ConfigDocument {
             guard let array = input as? [String] else { throw SettingsError.invalid("Trigger event types are invalid.") }
             types = array
         } else { types = ["chat", "snap", "calling", "missed_call"] }
+        let inputFields: [String]
+        if let input = trigger["shortcutInputFields"] {
+            guard let array = input as? [String] else { throw SettingsError.invalid("Shortcut input fields are invalid.") }
+            inputFields = array
+        } else { inputFields = [] }
         self.root = json
         self.original = data
         self.initial = SettingsDraft(
             triggerEnabled: try boolValue(trigger["enabled"], false),
             triggerDryRun: try boolValue(trigger["dryRun"], true),
-            eventTypes: types, shortcut: try textValue(trigger["shortcut"]), script: try textValue(trigger["script"]),
+            eventTypes: types, shortcut: try textValue(trigger["shortcut"]), shortcutInputFields: inputFields,
+            script: try textValue(trigger["script"]),
             triggerCooldown: try integerString(trigger["cooldownSeconds"], 30),
             triggerTimeout: try integerString(trigger["timeoutSeconds"], 30),
             gap: try integerString(monitor["gapSeconds"], 120),
@@ -107,6 +115,10 @@ public struct ConfigDocument {
         guard Set(draft.eventTypes).count == draft.eventTypes.count,
               draft.eventTypes.allSatisfy({ eventOptions.contains($0) }) else {
             throw SettingsError.invalid("Trigger event types are invalid.")
+        }
+        guard Set(draft.shortcutInputFields).count == draft.shortcutInputFields.count,
+              draft.shortcutInputFields.allSatisfy({ shortcutInputOptions.contains($0) }) else {
+            throw SettingsError.invalid("Shortcut input fields are invalid.")
         }
         for (text, max) in [(draft.shortcut, 256), (draft.script, 4096)] {
             guard text.utf16.count <= max, !text.contains(where: { $0 == "\0" || $0 == "\n" || $0 == "\r" }) else {
@@ -137,7 +149,7 @@ public struct ConfigDocument {
         let monitor = try dictionary(root["monitor"])
         let alerts = try dictionary(monitor["alerts"])
         try allowed(history, ["targetOnly", "eventTypes", "retentionDays", "jsonlAll"])
-        try allowed(trigger, ["enabled", "dryRun", "eventTypes", "cooldownSeconds", "timeoutSeconds", "shortcut", "script"])
+        try allowed(trigger, ["enabled", "dryRun", "eventTypes", "cooldownSeconds", "timeoutSeconds", "shortcut", "script", "shortcutInputFields"])
         try allowed(monitor, ["gapSeconds", "alerts"])
         try allowed(alerts, ["enabled", "dryRun", "cooldownSeconds", "timeoutSeconds"])
         _ = try boolValue(history["targetOnly"], true)
@@ -183,6 +195,10 @@ public struct ConfigDocument {
         add("Trigger dry run", initial.triggerDryRun, draft.triggerDryRun, flag)
         add("Trigger event types", initial.eventTypes, draft.eventTypes, { $0.joined(separator: ", ") })
         add("Shortcut", initial.shortcut, draft.shortcut, text)
+        add("Shortcut input", initial.shortcutInputFields, draft.shortcutInputFields, {
+            let labels = ["sender": "Sender name", "activity": "Type of activity", "time": "Time"]
+            return $0.isEmpty ? "Off" : $0.map { labels[$0] ?? $0 }.joined(separator: ", ")
+        })
         add("Script", initial.script, draft.script, text)
         add("Trigger cooldown", initial.triggerCooldown, draft.triggerCooldown, text)
         add("Trigger timeout", initial.triggerTimeout, draft.triggerTimeout, text)
@@ -210,6 +226,7 @@ public struct ConfigDocument {
         set("dryRun", initial.triggerDryRun, draft.triggerDryRun, in: &trigger, value: draft.triggerDryRun)
         set("eventTypes", initial.eventTypes, draft.eventTypes, in: &trigger, value: draft.eventTypes)
         set("shortcut", initial.shortcut, draft.shortcut, in: &trigger, value: draft.shortcut)
+        set("shortcutInputFields", initial.shortcutInputFields, draft.shortcutInputFields, in: &trigger, value: draft.shortcutInputFields)
         set("script", initial.script, draft.script, in: &trigger, value: draft.script)
         set("cooldownSeconds", initial.triggerCooldown, draft.triggerCooldown, in: &trigger, value: Int(draft.triggerCooldown)!)
         set("timeoutSeconds", initial.triggerTimeout, draft.triggerTimeout, in: &trigger, value: Int(draft.triggerTimeout)!)
@@ -219,7 +236,8 @@ public struct ConfigDocument {
         set("cooldownSeconds", initial.alertsCooldown, draft.alertsCooldown, in: &alerts, value: Int(draft.alertsCooldown)!)
         set("timeoutSeconds", initial.alertsTimeout, draft.alertsTimeout, in: &alerts, value: Int(draft.alertsTimeout)!)
         if initial.triggerEnabled != draft.triggerEnabled || initial.triggerDryRun != draft.triggerDryRun ||
-            initial.eventTypes != draft.eventTypes || initial.shortcut != draft.shortcut || initial.script != draft.script ||
+            initial.eventTypes != draft.eventTypes || initial.shortcut != draft.shortcut ||
+            initial.shortcutInputFields != draft.shortcutInputFields || initial.script != draft.script ||
             initial.triggerCooldown != draft.triggerCooldown || initial.triggerTimeout != draft.triggerTimeout { updated["trigger"] = trigger }
         if initial.alertsEnabled != draft.alertsEnabled || initial.alertsDryRun != draft.alertsDryRun ||
             initial.alertsCooldown != draft.alertsCooldown || initial.alertsTimeout != draft.alertsTimeout { monitor["alerts"] = alerts }

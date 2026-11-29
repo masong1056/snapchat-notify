@@ -16,6 +16,10 @@ Nickname the current target in People, or explicitly enable discovery for 10 min
 
 Choose a saved name in Settings, review the name-only change and apply. Apply validates the configuration, makes a private backup, and restarts the watcher; activity can be missed during the restart. Failure attempts rollback. Settings reject external changes rather than overwrite them. Discovery itself does not restart the watcher. See [privacy](PRIVACY.md) for retention and forgetting.
 
+**Shortcut input** is off until you select one or more details in Settings and review and apply the change. The app sends only the selected notification title, activity type, and/or observation time to the configured Shortcut as JSON text; message text is never included. A title can be missing or may not identify a person. Your Shortcut controls how it uses or stores the input. Existing history and separately enabled discovery or raw capture retain data according to their own settings. The input is not sent to scripts or during dry runs.
+
+In Shortcuts, accept text input, add **Get Dictionary from Input**, then use **Get Dictionary Value** with the keys `sender`, `activity`, and/or `time`. Handle an absent `sender` and use the values in a Text or notification action. The time is an ISO 8601 timestamp. This input flow has not yet been verified on macOS 15. Update an existing managed runtime before applying these settings; replacing the app alone is not enough.
+
 Start and Stop load or unload the two owned agents; Stop leaves their plists installed for the next login. Restart restarts both and may miss activity. Open Snapchat Web uses the existing dedicated browser only if its loopback endpoint and profile can be verified. No app control installs agents or creates a second supervisor.
 
 ## Migration and updates

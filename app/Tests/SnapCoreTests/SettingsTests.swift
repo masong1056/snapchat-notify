@@ -73,6 +73,22 @@ final class SettingsTests: XCTestCase {
         XCTAssertThrowsError(try document.reviewChanges(draft))
     }
 
+    func testShortcutInputSettingsAreOptInAndRoundTrip() throws {
+        let (_, store) = try fixture()
+        try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111"}"#.utf8).write(to: store.config)
+        let document = try store.load()
+        XCTAssertTrue(document.initial.shortcutInputFields.isEmpty)
+        var draft = document.initial
+        draft.shortcutInputFields = ["sender", "activity"]
+        XCTAssertEqual(try document.reviewChanges(draft).map(\.field), ["Shortcut input"])
+        let output = try XCTUnwrap(JSONSerialization.jsonObject(with: document.encoded(draft)) as? [String: Any])
+        let trigger = try XCTUnwrap(output["trigger"] as? [String: Any])
+        XCTAssertEqual(trigger["shortcutInputFields"] as? [String], ["sender", "activity"])
+        XCTAssertEqual(try ConfigDocument(data: document.encoded(draft)).initial.shortcutInputFields, draft.shortcutInputFields)
+        draft.shortcutInputFields = ["body"]
+        XCTAssertThrowsError(try document.reviewChanges(draft))
+    }
+
     func testManualTargetRequiresValidUUIDAndIsHiddenInReview() throws {
         let (_, store) = try fixture()
         try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111"}"#.utf8).write(to: store.config)

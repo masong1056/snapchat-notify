@@ -224,6 +224,7 @@ struct SettingsFields: View {
     let mode: InterfaceMode
     let contentWidth: CGFloat
     private let choices = [("chat", "Chat"), ("snap", "Snap"), ("calling", "Calling"), ("missed_call", "Missed call")]
+    private let shortcutFields = [("sender", "Sender name"), ("activity", "Type of activity"), ("time", "Time")]
     var body: some View {
         Section(mode == .simple ? "Automatic actions" : "Automation trigger") {
             if mode == .advanced {
@@ -253,6 +254,44 @@ struct SettingsFields: View {
                 TextField("Script path (absolute)", text: $draft.script)
                 TextField("Cooldown (seconds)", text: $draft.triggerCooldown)
                 TextField("Timeout (seconds)", text: $draft.triggerTimeout)
+            }
+        }
+        Section("Shortcut input") {
+            Text("Choose details to send to your Shortcut on this Mac. With nothing selected, no input is sent.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
+            ForEach(shortcutFields, id: \.0) { field, label in
+                Toggle(label, isOn: Binding(get: { draft.shortcutInputFields.contains(field) }, set: { enabled in
+                    if enabled && !draft.shortcutInputFields.contains(field) { draft.shortcutInputFields.append(field) }
+                    if !enabled { draft.shortcutInputFields.removeAll { $0 == field } }
+                }))
+            }
+            Text("The name comes from a notification and may not identify the person. Message text is never included. Your Shortcut controls what it does with these details.")
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
+            if !draft.shortcutInputFields.isEmpty {
+                Text("If monitoring is already installed, use Preview runtime update in Advanced Diagnostics before applying.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
+                Text("Example: " + shortcutFields.filter { draft.shortcutInputFields.contains($0.0) }.map {
+                    switch $0.0 {
+                    case "sender": return "Sender name: Avery"
+                    case "activity": return "Type of activity: Snap"
+                    default: return "Time: 2026-01-01T12:00:00Z"
+                    }
+                }.joined(separator: " · "))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
+                Text(mode == .simple ?
+                     "In Shortcuts, use Get Dictionary from Input, then Get Dictionary Value with sender, activity, or time. The name may be missing." :
+                     "Shortcut Input is JSON text. Use Get Dictionary from Input, then Get Dictionary Value with sender, activity, or time. A missing name is omitted.")
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
             }
         }
         if mode == .advanced {
