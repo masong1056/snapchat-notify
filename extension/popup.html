@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Chat list monitor</title>
+  <style>
+    body { font: 14px system-ui, sans-serif; width: 580px; padding: 12px; }
+    input { width: 290px; }
+    button { margin: 4px; }
+    pre { max-height: 300px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+    #error { color: #a00000; }
+  </style>
+</head>
+<body>
+  <h1>Chat list monitor</h1>
+  <p>Records stay on this Mac. UUIDs are recorded for all observed conversations; no names or messages are read.</p>
+  <label for="target">Target conversation UUID</label>
+  <input id="target" type="text" placeholder="Leave blank to unset" spellcheck="false">
+  <button id="save" type="button">Save target</button>
+  <p id="error" role="alert"></p>
+  <h2>Observed conversation UUIDs</h2>
+  <pre id="uuids"></pre>
+  <h2>Recent records</h2>
+  <button id="refresh" type="button">Refresh</button>
+  <button id="json" type="button">Export JSON</button>
+  <button id="csv" type="button">Export CSV</button>
+  <pre id="records"></pre>
+  <script src="popup.js"></script>
+</body>
+</html>

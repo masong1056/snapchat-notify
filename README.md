@@ -1,2 +1,29 @@
 # snapchat-notify
 
+## Read-only detection proof of concept
+
+This Chrome extension records changes it observes in Snapchat Web's chat-list rows. It is an experiment, not a verified or complete activity detector. **It has not been tested against Snapchat by the developer.** See [feasibility and test checklist](docs/FEASIBILITY.md) and [research](RESEARCH.md).
+
+It reads only the conversation UUID, status label, and timestamp from matching rows. It stores UUIDs for all observed conversations and locally records classified changes and monitor health. It does not read names or message contents, open conversations, run actions, or transmit data. Unknown status labels are discarded and recorded only as `unrecognized`.
+
+### Load the extension
+
+1. In Chrome, create or select the dedicated **Snap Test** profile. Keep it separate from everyday browsing.
+2. Open `chrome://extensions` in that profile, enable **Developer mode**, select **Load unpacked**, and choose the `extension` folder inside this checkout.
+3. In that profile, open `https://www.snapchat.com/web` and sign in yourself if necessary. Keep Snapchat in a dedicated, unminimized window. A covered window worked in the user's earlier manual observations; a background tab or minimized window did not update until restored.
+4. Open Chrome's Extensions menu and select **Snapchat Chat List Monitor**. The popup shows observed conversation UUIDs and the latest 50 records. The extension requires access to `www.snapchat.com` because Chrome host permissions are origin-wide; its content script additionally restricts operation to the `/web` path.
+5. To identify your target, use the UUID already identified in your own controlled testing, or manually inspect the desired chat-list row in Chrome DevTools and find the UUID in its `aria-labelledby` `title-...` / `status-...` IDs. Do not open the conversation. Copy only the UUID, enter it in the popup, and select **Save target**. An empty field unsets it. Changing the target affects future records only.
+6. With a cooperating contact, generate controlled activity without opening conversations. Select **Refresh** in the popup to view new records, and use **Export JSON** or **Export CSV** to save the complete retained local log to your usual Chrome download location. The export can contain contact UUIDs and activity times; handle it as private.
+
+On each page load, the first observation of each row is a baseline, not an event. New rows first seen later are also baselined, so their first activity can be missed. Changes to unread states can be coalesced; events are observations, not message counts. A `snap` or `chat` inferred from a combined status is explicitly marked `inferred`. Unknown status text is not retained. The most recent 2,000 health and event records are retained; deduplication only covers event keys still in that window. Restarting or refreshing rebaselines rather than replaying missed activity. If Chrome reports an extension error or the popup shows a storage error, monitoring may be incomplete.
+
+### Run the unit tests
+
+With Node.js installed, open Terminal, change to the root directory of this checkout, and run:
+
+```sh
+node --test tests/*.test.js
+```
+
+This runs the local built-in Node test runner; it does not open Snapchat or contact the network. The unit tests do not establish that the current Snapchat page works with this extension.
+
