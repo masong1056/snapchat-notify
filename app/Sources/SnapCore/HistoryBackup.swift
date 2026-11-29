@@ -43,6 +43,7 @@ public struct HistoryBackup {
             guard errno == ENOENT else { throw HistoryBackupError.snapshot("cleanup") }
             return
         }
+
         guard (metadata.st_mode & S_IFMT) == S_IFDIR else { throw HistoryBackupError.snapshot("cleanup") }
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: snapshot.path) else {
@@ -62,6 +63,40 @@ public struct HistoryBackup {
         }
         do { try fm.removeItem(at: snapshot) }
         catch { throw HistoryBackupError.snapshot("cleanup") }
+    }
+
+    public func restore(from backup: URL, to destination: URL) throws {
+        var sourceInfo = stat()
+        guard lstat(backup.path, &sourceInfo) == 0, (sourceInfo.st_mode & S_IFMT) == S_IFREG else {
+            throw HistoryBackupError.sourceFile
+        }
+        try self.backup(from: backup, to: destination, replacing: true)
+    }
+
+    public func schemaVersion(ofPrivateCopy database: URL) throws -> Int32 {
+        try schemaVersion(database, flags: SQLITE_OPEN_READWRITE)
+    }
+
+    public func schemaVersionOfLiveDatabase(_ database: URL) throws -> Int32 {
+        try schemaVersion(database, flags: SQLITE_OPEN_READONLY)
+    }
+
+    private func schemaVersion(_ database: URL, flags: Int32) throws -> Int32 {
+        var info = stat()
+        guard lstat(database.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            throw HistoryBackupError.sourceFile
+        }
+        var db: OpaquePointer?
+        defer { if db != nil { sqlite3_close(db) } }
+        let result = sqlite3_open_v2(database.path, &db, flags, nil)
+        guard result == SQLITE_OK else { throw HistoryBackupError.sqlite("schema-open", result) }
+        var statement: OpaquePointer?
+        let prepared = sqlite3_prepare_v2(db, "PRAGMA user_version", -1, &statement, nil)
+        guard prepared == SQLITE_OK else { throw HistoryBackupError.sqlite("schema-prepare", prepared) }
+        defer { sqlite3_finalize(statement) }
+        let read = sqlite3_step(statement)
+        guard read == SQLITE_ROW else { throw HistoryBackupError.sqlite("schema-read", read) }
+        return sqlite3_column_int(statement, 0)
     }
 
     private func copySnapshot(from source: URL, to directory: URL) throws {
@@ -108,9 +143,15 @@ public struct HistoryBackup {
         }
     }
 
-    private func backup(from source: URL, to destination: URL) throws {
-        let fd = open(destination.path, O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    private func backup(from source: URL, to destination: URL, replacing: Bool = false) throws {
+        let flags = replacing ? O_RDWR | O_NOFOLLOW : O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW
+        let fd = open(destination.path, flags, 0o600)
         guard fd >= 0 else { throw HistoryBackupError.createFile(errno) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            close(fd)
+            throw HistoryBackupError.createFile(EINVAL)
+        }
         close(fd)
         var src: OpaquePointer?
         var dst: OpaquePointer?

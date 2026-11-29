@@ -7,6 +7,7 @@ public struct RuntimeManifest: Decodable {
     public let nodeVersion: String
     public let bundle: String
     public let files: [String: String]
+    public let historySchema: Int?
 }
 
 public enum RuntimeError: LocalizedError {

@@ -52,7 +52,7 @@ final class MigrationTests: XCTestCase {
         try Data("event\n".utf8).write(to: source.appendingPathComponent("helper/data/events.jsonl"))
         var db: OpaquePointer?
         XCTAssertEqual(sqlite3_open(source.appendingPathComponent("helper/data/history.sqlite").path, &db), SQLITE_OK)
-        XCTAssertEqual(sqlite3_exec(db, "CREATE TABLE events(x); CREATE TABLE health(x); CREATE TABLE triggers(x); INSERT INTO events VALUES(1);", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "CREATE TABLE events(x); CREATE TABLE health(x); CREATE TABLE triggers(x); INSERT INTO events VALUES(1); PRAGMA user_version=2;", nil, nil, nil), SQLITE_OK)
         sqlite3_close(db)
         var bundleFiles: [String: String] = [:]
         for name in ["node", "NODE-LICENSE", "node-version.json", "helper/cli.js", "helper/agent-runner.js"] {
@@ -322,5 +322,152 @@ final class MigrationTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: config), edited)
         XCTAssertEqual(try migration.journal()?.state, "pending")
         XCTAssertTrue(f.runner.loaded.isEmpty)
+    }
+    private func updatedBundle(_ f: Fixture) throws -> URL {
+        let next = f.bundle.deletingLastPathComponent().appendingPathComponent("updated-bundle")
+        try FileManager.default.copyItem(at: f.bundle, to: next)
+        let cli = Data("updated backend".utf8)
+        try cli.write(to: next.appendingPathComponent("helper/cli.js"))
+        let url = next.appendingPathComponent("manifest.json")
+        var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var files = try XCTUnwrap(object["files"] as? [String: String])
+        files["helper/cli.js"] = SHA256.hash(data: cli).map { String(format: "%02x", $0) }.joined()
+        object["files"] = files
+        object["bundle"] = String(repeating: "b", count: 64)
+        object["historySchema"] = 2
+        try JSONSerialization.data(withJSONObject: object).write(to: url)
+        return next
+    }
+    private func updater(_ f: Fixture, started: @escaping (URL, WatcherSnapshot, Date) throws -> Void = { _,_,_ in },
+                         healthy: @escaping (URL) throws -> Void = { _ in }) -> RuntimeUpdateService {
+        RuntimeUpdateService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] }, verifyStopped: { _ in },
+                             verifyStarted: started, validateConfig: { _,_,_ in }, requireHealthy: healthy)
+    }
+    func testRuntimeUpdatePreviewAndSuccessRebindsBothAgents() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let update = updater(f)
+        XCTAssertEqual(try update.preview(bundled: next).changedFiles, ["helper/cli.js"])
+        f.runner.calls.removeAll()
+        try update.update(bundled: next, approved: update.preview(bundled: next))
+        XCTAssertEqual(try update.journal()?.state, "complete")
+        XCTAssertEqual(f.runner.calls.map { $0.components(separatedBy: ":")[0] }, ["bootout", "bootout", "bootstrap", "bootstrap"])
+        XCTAssertNoThrow(try LaunchctlClient(checkout: migration.destination, home: f.home, runner: f.runner).verifyExecution())
+        XCTAssertThrowsError(try update.preview(bundled: next))
+    }
+    func testRuntimeUpdateRestoresRuntimeAndHistoryOnSchemaChange() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let oldManifest = try Data(contentsOf: migration.destination.appendingPathComponent("runtime/manifest.json"))
+        var firstStart = true
+        let update = updater(f, started: { root, _, _ in
+            if firstStart {
+                firstStart = false
+                var db: OpaquePointer?
+                XCTAssertEqual(sqlite3_open(root.appendingPathComponent("helper/data/history.sqlite").path, &db), SQLITE_OK)
+                XCTAssertEqual(sqlite3_exec(db, "PRAGMA user_version=3; DELETE FROM events;", nil, nil, nil), SQLITE_OK)
+                sqlite3_close(db)
+                throw MigrationError.failed("simulated failure")
+            }
+        })
+        XCTAssertThrowsError(try update.update(bundled: next, approved: update.preview(bundled: next)))
+        XCTAssertEqual(try update.journal()?.state, "rolled_back")
+        XCTAssertEqual(try Data(contentsOf: migration.destination.appendingPathComponent("runtime/manifest.json")), oldManifest)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(migration.destination.appendingPathComponent("helper/data/history.sqlite").path, &db), SQLITE_OK)
+        var statement: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT (SELECT count(*) FROM events), (SELECT user_version FROM pragma_user_version)", -1, &statement, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(statement), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_column_int(statement, 0), 1)
+        XCTAssertEqual(sqlite3_column_int(statement, 1), 2)
+        sqlite3_finalize(statement)
+        sqlite3_close(db)
+        XCTAssertNoThrow(try LaunchctlClient(checkout: migration.destination, home: f.home, runner: f.runner).verifyExecution())
+        XCTAssertEqual(f.runner.loaded.count, 2)
+    }
+    func testRuntimeUpdateRecoveryRetriesAfterInterruptedRollback() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        var failRecovery = true
+        var calls = 0
+        let update = RuntimeUpdateService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in
+                calls += 1
+                if calls > 1 && failRecovery { throw MigrationError.failed("simulated interruption") }
+            },
+            verifyStarted: { _,_,_ in throw MigrationError.failed("simulated startup failure") },
+            validateConfig: { _,_,_ in }, requireHealthy: { _ in })
+        XCTAssertThrowsError(try update.update(bundled: next, approved: update.preview(bundled: next)))
+        XCTAssertEqual(try update.journal()?.state, "pending")
+        failRecovery = false
+        let retry = updater(f)
+        XCTAssertNoThrow(try retry.recover())
+        XCTAssertEqual(try retry.journal()?.state, "rolled_back")
+        XCTAssertNoThrow(try retry.recover())
+        XCTAssertEqual(f.runner.loaded.count, 2)
+        XCTAssertNoThrow(try LaunchctlClient(checkout: migration.destination, home: f.home, runner: f.runner).verifyExecution())
+    }
+    func testRuntimeUpdateRollsBackAtEachSwitchStage() throws {
+        let stages = ["stopped", "history", "swapped", "plist-\(Agent.chrome.rawValue)",
+                      "plist-\(Agent.watcher.rawValue)", "ownership", "started", "healthy"]
+        for stage in stages {
+            let f = try fixture()
+            let migration = service(f)
+            try migration.migrate(source: f.source, bundled: f.bundle)
+            let old = try Data(contentsOf: migration.destination.appendingPathComponent("runtime/manifest.json"))
+            let next = try updatedBundle(f)
+            let update = RuntimeUpdateService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+                verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in },
+                requireHealthy: { _ in }, checkpoint: { point in
+                    if point == stage { throw MigrationError.failed("simulated failure") }
+                })
+            XCTAssertThrowsError(try update.update(bundled: next, approved: update.preview(bundled: next)), stage)
+            XCTAssertEqual(try update.journal()?.state, "rolled_back", stage)
+            XCTAssertEqual(try Data(contentsOf: migration.destination.appendingPathComponent("runtime/manifest.json")), old, stage)
+            XCTAssertEqual(f.runner.loaded.count, 2, stage)
+            XCTAssertNoThrow(try LaunchctlClient(checkout: migration.destination, home: f.home, runner: f.runner).verifyExecution(), stage)
+        }
+    }
+    func testRuntimeUpdateRefusesAChangedPreview() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let update = updater(f)
+        let preview = try update.preview(bundled: next)
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(update.root.appendingPathComponent("helper/data/history.sqlite").path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "PRAGMA user_version=3", nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        f.runner.calls.removeAll()
+        XCTAssertThrowsError(try update.update(bundled: next, approved: preview))
+        XCTAssertTrue(f.runner.calls.isEmpty)
+    }
+    func testRuntimeUpdateRecoversMixedPlistsAfterRecoveryInterruption() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        var stops = 0
+        let update = RuntimeUpdateService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in
+                stops += 1
+                if stops == 2 { throw MigrationError.failed("simulated recovery interruption") }
+            },
+            verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in }, requireHealthy: { _ in },
+            checkpoint: { point in
+                if point == "plist-\(Agent.chrome.rawValue)" { throw MigrationError.failed("simulated switch interruption") }
+            })
+        XCTAssertThrowsError(try update.update(bundled: next, approved: update.preview(bundled: next)))
+        XCTAssertEqual(try update.journal()?.state, "pending")
+        try updater(f).recover()
+        XCTAssertEqual(try update.journal()?.state, "rolled_back")
+        XCTAssertEqual(f.runner.loaded.count, 2)
+        XCTAssertNoThrow(try LaunchctlClient(checkout: migration.destination, home: f.home, runner: f.runner).verifyExecution())
     }
 }

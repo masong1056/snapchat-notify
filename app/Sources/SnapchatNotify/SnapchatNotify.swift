@@ -19,6 +19,9 @@ final class AppModel: ObservableObject {
     @Published var migrationBlocked = false
     @Published var migrationMessage: String?
     @Published var migrationDiagnostic: String?
+    @Published var runtimeRecovery = false
+    @Published var runtimePreview: RuntimeUpdatePreview?
+    @Published var runtimeDiagnostic: String?
     let fixtureMode: Bool
     private let fixtureState: String
     private var refreshing = false
@@ -63,6 +66,17 @@ final class AppModel: ObservableObject {
             } catch {
                 migrationBlocked = true
                 migrationMessage = "The migration journal cannot be verified. Monitoring controls and settings are disabled."
+            }
+            do {
+                if try LiveMigrationChecks().runtimeUpdateService().journal()?.state == "pending" {
+                    migrationBlocked = true
+                    runtimeRecovery = true
+                    migrationMessage = "An interrupted runtime update requires recovery before monitoring controls or settings can be used."
+                }
+            } catch {
+                migrationBlocked = true
+                runtimeRecovery = true
+                migrationMessage = "The runtime update journal cannot be verified. Monitoring controls and settings are disabled."
             }
         }
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
@@ -323,6 +337,71 @@ final class AppModel: ObservableObject {
         busy = false
         await refresh()
     }
+
+    func prepareRuntimeUpdate() async -> Bool {
+        guard !busy, !fixtureMode, !migrationBlocked, let checkout,
+              LaunchctlClient(checkout: checkout).isManaged,
+              let resources = Bundle.main.resourceURL else { return false }
+        busy = true
+        runtimePreview = nil
+        runtimeDiagnostic = nil
+        let bundle = resources.appendingPathComponent("runtime")
+        let result: Result<RuntimeUpdatePreview, Error> = await Task.detached(priority: .userInitiated) {
+            Result { try LiveMigrationChecks().runtimeUpdateService().preview(bundled: bundle) }
+        }.value
+        busy = false
+        switch result {
+        case .success(let preview):
+            runtimePreview = preview
+            return true
+        case .failure(let error):
+            let reason = error is MigrationError || error is ControlError || error is RuntimeError || error is HistoryBackupError
+                ? error.localizedDescription : "A local file or command operation failed."
+            migrationMessage = "Runtime update preview failed: \(reason)"
+            runtimeDiagnostic = "Runtime update diagnostic\n\(migrationMessage ?? "Unknown failure")\nRaw command output and configuration values are withheld."
+            return false
+        }
+    }
+
+    func runRuntimeUpdate(recover: Bool) async {
+        guard !busy, !fixtureMode, recover || (!migrationBlocked && runtimePreview != nil),
+              let resources = Bundle.main.resourceURL else { return }
+        busy = true
+        migrationMessage = nil
+        runtimeDiagnostic = nil
+        let approved = runtimePreview
+        let bundle = resources.appendingPathComponent("runtime")
+        let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+            Result {
+                let service = LiveMigrationChecks().runtimeUpdateService()
+                if recover { try service.recover() }
+                else if let approved { try service.update(bundled: bundle, approved: approved) }
+            }
+        }.value
+        do {
+            let state = try LiveMigrationChecks().runtimeUpdateService().journal()?.state
+            let migrationState = try LiveMigrationChecks().service().journal()?.state
+            runtimeRecovery = state == "pending"
+            migrationBlocked = runtimeRecovery || migrationState == "pending"
+        } catch {
+            runtimeRecovery = true
+            migrationBlocked = true
+        }
+        switch result {
+        case .success:
+            migrationMessage = recover ? "The previous runtime and agents were restored; backups were retained." :
+                "Runtime updated; the existing agents restarted and monitoring recovered. Backups were retained."
+        case .failure(let error):
+            let reason = error is MigrationError || error is ControlError || error is RuntimeError ||
+                error is HistoryBackupError || error is ValidationFailure ? error.localizedDescription :
+                "A local file or command operation failed."
+            migrationMessage = reason
+            runtimeDiagnostic = "Runtime update diagnostic\n\(reason)\nJournal: \(runtimeRecovery ? "recovery required" : "not pending")\nRaw command output and configuration values are withheld."
+        }
+        runtimePreview = nil
+        busy = false
+        await refresh()
+    }
 }
 
 @main
@@ -373,8 +452,13 @@ struct MainView: View {
                 HStack {
                     Text(message)
                     if model.migrationBlocked {
-                        Button("Recover migration") { Task { await model.runMigration(recover: true) } }
-                            .disabled(model.busy || model.fixtureMode)
+                        if model.runtimeRecovery {
+                            Button("Recover runtime update") { Task { await model.runRuntimeUpdate(recover: true) } }
+                                .disabled(model.busy || model.fixtureMode)
+                        } else {
+                            Button("Recover migration") { Task { await model.runMigration(recover: true) } }
+                                .disabled(model.busy || model.fixtureMode)
+                        }
                     }
                 }.frame(maxWidth: .infinity).padding(8).background(.orange.opacity(0.25))
             }
@@ -520,6 +604,7 @@ struct HistoryView: View {
 struct DiagnosticsView: View {
     @EnvironmentObject private var model: AppModel
     @State private var showMigration = false
+    @State private var showRuntimeUpdate = false
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
@@ -549,6 +634,13 @@ struct DiagnosticsView: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(diagnostic, forType: .string)
                     }
+                    if let diagnostic = model.runtimeDiagnostic {
+                        Text(diagnostic).textSelection(.enabled)
+                        Button("Copy runtime update diagnostic") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(diagnostic, forType: .string)
+                        }
+                    }
                 }
                 if model.fixtureMode {
                     Button("Preview migration…") { showMigration = true }
@@ -556,6 +648,10 @@ struct DiagnosticsView: View {
                     Button("Choose another checkout…") { model.chooseCheckout() }.disabled(model.busy || model.migrationBlocked)
                     if let checkout = model.checkout, !LaunchctlClient(checkout: checkout).isManaged {
                         Button("Move to managed runtime…") { showMigration = true }.disabled(model.busy || model.migrationBlocked)
+                    } else if model.checkout != nil {
+                        Button("Preview runtime update…") {
+                            Task { if await model.prepareRuntimeUpdate() { showRuntimeUpdate = true } }
+                        }.disabled(model.busy || model.migrationBlocked)
                     }
                 }
                 Text("Actions only control the existing LaunchAgents.").foregroundStyle(.secondary)
@@ -578,6 +674,26 @@ struct DiagnosticsView: View {
                 if model.fixtureMode { Text("Fixture mode: migration is disabled.").foregroundStyle(.secondary) }
             }.padding(24).frame(width: 600)
         }
+        .sheet(isPresented: $showRuntimeUpdate) {
+            if let preview = model.runtimePreview {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("Review runtime update").font(.title2.bold())
+                    Text("Monitoring stops during the update. Activity may be missed, and agents require a logged-in GUI session.")
+                    Text("Node: \(preview.oldNode) → \(preview.newNode)")
+                    Text("Backend: \(preview.oldBundle.prefix(12)) → \(preview.newBundle.prefix(12))")
+                    Text("History schema: \(preview.originalSchema) → \(preview.targetSchema)")
+                    Text("Runtime files changed: \(preview.changedFiles.isEmpty ? "none" : preview.changedFiles.joined(separator: ", "))")
+                    Text("The previous runtime and agent files and a private, SQLite-consistent history backup are retained. The existing two agents are restarted and checked; failures trigger recovery.")
+                    HStack {
+                        Button("Cancel") { showRuntimeUpdate = false }
+                        Button("Update") {
+                            showRuntimeUpdate = false
+                            Task { await model.runRuntimeUpdate(recover: false) }
+                        }.disabled(model.busy || model.migrationBlocked)
+                    }
+                }.padding(24).frame(width: 600)
+            }
+        }
     }
     private func runtimeStatus(_ checkout: URL) -> String {
         guard let bundle = Bundle.main.resourceURL?.appendingPathComponent("runtime/manifest.json"),
@@ -586,10 +702,10 @@ struct DiagnosticsView: View {
             return "Managed runtime version: unknown"
         }
         if installed.nodeVersion.compare(bundled.nodeVersion, options: .numeric) == .orderedAscending {
-            return "Installed Node runtime is older than the bundled version; runtime update is not yet available."
+            return "Installed Node runtime is older than the bundled version."
         }
         return installed.bundle == bundled.bundle ? "Installed runtime matches the bundled version." :
-            "Installed runtime differs from the bundled version; update is not yet available."
+            "Installed runtime differs from the bundled version."
     }
     private func agentText(_ state: Availability?) -> String {
         switch state {

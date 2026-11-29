@@ -77,4 +77,8 @@ public struct LiveMigrationChecks {
         MigrationService(home: home, runner: runner, captureProcesses: captureProcesses, verifyStopped: verifyStopped,
                          verifyStarted: verifyStarted, validateConfig: validate, requireHealthy: requireHealthy)
     }
+    public func runtimeUpdateService() -> RuntimeUpdateService {
+        RuntimeUpdateService(home: home, runner: runner, captureProcesses: captureProcesses, verifyStopped: verifyStopped,
+                             verifyStarted: verifyStarted, validateConfig: validate, requireHealthy: requireHealthy)
+    }
 }
