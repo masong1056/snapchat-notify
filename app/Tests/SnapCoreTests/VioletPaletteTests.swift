@@ -32,7 +32,7 @@ final class VioletPaletteTests: XCTestCase {
                                                 "Control/focus \(foreground) on \(background)")
                 }
             }
-            XCTAssertGreaterThanOrEqual(contrast(palette.onAccent, components(palette.accent)), 4.5)
+            XCTAssertGreaterThanOrEqual(contrast(palette.onAction, components(palette.action)), 4.5)
 
             let top = components(palette.heroTop), bottom = components(palette.surface)
             for step in 0...100 {

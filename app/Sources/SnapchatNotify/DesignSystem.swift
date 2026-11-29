@@ -63,11 +63,11 @@ struct VioletButtonStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         let palette = VioletPalette.forScheme(scheme)
-        let fill = !enabled ? palette.raised : primary ? palette.accent :
+        let fill = !enabled ? palette.raised : primary ? palette.action :
             configuration.isPressed ? palette.selection : palette.raised
-        let foreground = !enabled ? palette.secondary : primary ? palette.onAccent : palette.text
-        let border = primary && enabled ? palette.onAccent : palette.controlBorder
-        let focus = primary && enabled ? palette.onAccent : palette.accent
+        let foreground = !enabled ? palette.secondary : primary ? palette.onAction : palette.text
+        let border = primary && enabled ? palette.onAction : palette.controlBorder
+        let focus = primary && enabled ? palette.onAction : palette.accent
         configuration.label
             .font(.system(size: 13, weight: .semibold))
             .foregroundStyle(Color(violetRGB: foreground))
@@ -118,13 +118,13 @@ private struct VioletModeButtonStyle: ButtonStyle {
         let palette = VioletPalette.forScheme(scheme)
         configuration.label
             .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(Color(violetRGB: selected ? palette.onAccent : palette.text))
+            .foregroundStyle(Color(violetRGB: selected ? palette.onAction : palette.text))
             .padding(.vertical, 7)
-            .background(Color(violetRGB: selected ? palette.accent :
+            .background(Color(violetRGB: selected ? palette.action :
                                 configuration.isPressed ? palette.selection : palette.raised), in: Capsule())
             .overlay {
                 if focused {
-                    Capsule().strokeBorder(Color(violetRGB: selected ? palette.onAccent : palette.accent), lineWidth: 2)
+                    Capsule().strokeBorder(Color(violetRGB: selected ? palette.onAction : palette.accent), lineWidth: 2)
                 }
             }
             .contentShape(Capsule())
