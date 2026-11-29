@@ -6,25 +6,36 @@ struct MonitoringControls: View {
     @State private var stopConfirmation = false
     @State private var restartConfirmation = false
     var body: some View {
-        HStack {
-            Button("Start") { Task { await model.runControl("start") } }
-            Button("Stop") { stopConfirmation = true }
-            Button("Restart") { restartConfirmation = true }
-            Button("Open Snapchat Web") { Task { await model.runControl("open") } }
+        ViewThatFits(in: .horizontal) {
+            HStack { buttons }
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Button("Start") { Task { await model.runControl("start") } }
+                    Button("Stop") { stopConfirmation = true }
+                    Button("Restart") { restartConfirmation = true }
+                }
+                Button("Open Snapchat Web") { Task { await model.runControl("open") } }
+            }
         }
         .disabled(model.busy || model.fixtureMode || model.migrationBlocked)
         .alert("Stop monitoring?", isPresented: $stopConfirmation) {
             Button("Stop monitoring", role: .destructive) { Task { await model.runControl("stop") } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Both agents will be unloaded for this login. Monitoring will be off and notifications may be missed. The agents remain installed and resume at the next login.")
+            Text("Monitoring will stop for now, and activity may be missed. It resumes when you start it or sign in again.")
         }
         .alert("Restart monitoring?", isPresented: $restartConfirmation) {
             Button("Restart") { Task { await model.runControl("restart") } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Chrome and the watcher will restart. Events during the gap may be missed.")
+            Text("Monitoring and the browser will restart. Activity during the interruption may be missed.")
         }
+    }
+    @ViewBuilder private var buttons: some View {
+        Button("Start") { Task { await model.runControl("start") } }
+        Button("Stop") { stopConfirmation = true }
+        Button("Restart") { restartConfirmation = true }
+        Button("Open Snapchat Web") { Task { await model.runControl("open") } }
     }
 }
 
@@ -33,12 +44,12 @@ struct MenuMonitoringControls: View {
     var body: some View {
         Button("Start") { Task { await model.runControl("start") } }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)
         Button("Stop…") {
-            if confirm("Stop monitoring?", "Both agents will be unloaded for this login. Monitoring will be off; notifications may be missed. The plists remain installed and resume at next login.", "Stop") {
+            if confirm("Stop monitoring?", "Monitoring will stop for now and activity may be missed. It resumes when you start it or sign in again.", "Stop") {
                 Task { await model.runControl("stop") }
             }
         }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)
         Button("Restart…") {
-            if confirm("Restart monitoring?", "Chrome and the watcher will restart; events during the gap may be missed.", "Restart") {
+            if confirm("Restart monitoring?", "Monitoring and the browser will restart; activity during the interruption may be missed.", "Restart") {
                 Task { await model.runControl("restart") }
             }
         }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)
@@ -67,11 +78,16 @@ struct SettingsView: View {
         ScrollView {
           VStack(alignment: .leading, spacing: 12) {
             Text("Settings").font(.largeTitle.bold())
-            Text("Nothing is changed until you review and apply. Applying restarts only the watcher; events may be missed during the gap.")
+            Text(mode == .simple ?
+                 "Changes take effect only after you review and apply them. Monitoring briefly restarts, so activity may be missed." :
+                 "Nothing is changed until you review and apply. Applying restarts only the watcher; events may be missed during the gap.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let error { Text(error).foregroundStyle(.red) }
-            if let message = model.operationMessage { Text(message).foregroundStyle(.secondary) }
-            if let diagnostic = model.settingsDiagnostic {
+            if let error { Text(mode == .simple ? "Settings need attention. Review the details in Advanced." : error).foregroundStyle(.red) }
+            if let message = model.operationMessage {
+                Text(mode == .simple ? (model.operationNeedsAttention ? "The last action needs attention." : "Check the current status for the last request.") : message)
+                    .foregroundStyle(.secondary)
+            }
+            if mode == .advanced, let diagnostic = model.settingsDiagnostic {
                 Button("Copy diagnostic details") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(diagnostic, forType: .string)
@@ -81,7 +97,9 @@ struct SettingsView: View {
                 Form {
                     SettingsFields(draft: Binding(get: { draft! }, set: { draft = $0 }), mode: mode)
                     Section("Target") {
-                        Text("Identified by a notification UUID candidate, not a verified contact ID. Group conversations may be ambiguous.")
+                        Text(mode == .simple ?
+                             "The selected person is matched using a conversation signal, not a verified identity. Group conversations may be confusing." :
+                             "Identified by a notification UUID candidate, not a verified contact ID. Group conversations may be ambiguous.")
                             .foregroundStyle(.secondary)
                         Picker("Choose by name", selection: Binding(
                             get: { draft?.targetHandle ?? "" },
@@ -98,7 +116,8 @@ struct SettingsView: View {
                             Text("A new target is staged.").foregroundStyle(.orange)
                             Button("Discard target change") { draft?.targetHandle = nil; draft?.targetLabel = nil }
                         }
-                        Text("Nickname the current target or enable discovery in Contacts to add names.").foregroundStyle(.secondary)
+                        Text(mode == .simple ? "Add names or find people in People." :
+                             "Nickname the current target or enable discovery in People to add names.").foregroundStyle(.secondary)
                     }
                 }
                 HStack {
@@ -123,7 +142,8 @@ struct SettingsView: View {
             if let document, let draft {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Review changes").font(.title2.bold())
-                    Text("Applying restarts only the watcher. Events during the restart gap may be missed.")
+                    Text(mode == .simple ? "Monitoring briefly restarts. Activity during the interruption may be missed." :
+                         "Applying restarts only the watcher. Events during the restart gap may be missed.")
                     List(document.changes(draft), id: \.field) { change in
                         VStack(alignment: .leading) {
                             Text(change.field).bold()
@@ -154,8 +174,9 @@ struct SettingsView: View {
             let loaded = try SettingsStore(checkout: checkout).load()
             document = loaded
             draft = loaded.initial
+            model.loadedSettings = loaded.initial
             error = nil
-        } catch { document = nil; draft = nil; self.error = error.localizedDescription }
+        } catch { document = nil; draft = nil; model.loadedSettings = nil; self.error = error.localizedDescription }
     }
 }
 
@@ -164,12 +185,12 @@ struct SettingsFields: View {
     let mode: InterfaceMode
     private let choices = [("chat", "Chat"), ("snap", "Snap"), ("calling", "Calling"), ("missed_call", "Missed call")]
     var body: some View {
-        Section("Automation trigger") {
+        Section(mode == .simple ? "Automatic actions" : "Automation trigger") {
             if mode == .advanced {
                 Toggle("Enabled", isOn: $draft.triggerEnabled)
                 Toggle("Dry run", isOn: $draft.triggerDryRun)
             } else if !draft.triggerEnabled || draft.triggerDryRun || !draft.script.isEmpty {
-                Text("Automation is \(draft.triggerEnabled ? "enabled" : "disabled")\(draft.triggerDryRun ? " and in dry run" : "")\(draft.script.isEmpty ? "" : "; a script is configured"). Change these in Advanced.")
+                Text("Automatic actions are \(draft.triggerEnabled ? "on" : "off")\(draft.triggerDryRun ? "; test mode is on" : "")\(draft.script.isEmpty ? "" : "; a script is configured"). Change these in Advanced.")
                     .foregroundStyle(.orange)
             }
             ForEach(choices, id: \.0) { type, label in
@@ -179,7 +200,8 @@ struct SettingsFields: View {
                 }))
             }
             if draft.eventTypes.contains("typing") || draft.eventTypes.contains("unrecognized") {
-                Text("Typing or unrecognized triggers are already enabled and will be preserved. Change these in the config file if needed.")
+                Text(mode == .simple ? "Other activity types are enabled and will stay enabled. Review details in Advanced." :
+                     "Typing or unrecognized triggers are already enabled and will be preserved. Change these in the config file if needed.")
                     .foregroundStyle(.orange)
             }
             TextField("Shortcut name", text: $draft.shortcut)

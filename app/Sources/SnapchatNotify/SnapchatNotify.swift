@@ -8,6 +8,7 @@ final class AppModel: ObservableObject {
     @Published var status: Status?
     @Published var history: HistorySnapshot?
     @Published var historyError: String?
+    @Published var loadedSettings: SettingsDraft?
     @Published var filter: EventType?
     @Published var newestFirst = true
     @Published var showHealth = true
@@ -107,12 +108,12 @@ final class AppModel: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
-        panel.message = "Select the existing snapchat-notify checkout. Its files remain in place."
+        panel.message = "Select the folder containing your existing Snapchat Notify setup. Its files remain in place."
         guard panel.runModal() == .OK, let url = panel.url else { return }
         guard Self.isCheckout(url) else {
             let alert = NSAlert()
-            alert.messageText = "Not a Snapchat Notify checkout"
-            alert.informativeText = "Select the folder containing helper/cli.js."
+            alert.messageText = "Setup not found"
+            alert.informativeText = "Select the folder containing your existing Snapchat Notify setup."
             alert.runModal()
             return
         }
@@ -121,6 +122,7 @@ final class AppModel: ObservableObject {
         UserDefaults.standard.set(true, forKey: "managedAdoptionApplied")
         status = nil
         history = nil
+        loadedSettings = nil
         Task { await refresh() }
     }
 
@@ -197,6 +199,17 @@ final class AppModel: ObservableObject {
     var discoveryActive: Bool {
         guard let discovery = discoveryStatus, discovery.active, let expires = discovery.expires else { return false }
         return Date().timeIntervalSince1970 * 1000 < expires
+    }
+
+    var overviewNeedsAttention: Bool {
+        migrationBlocked || migrationDiagnostic != nil || runtimeDiagnostic != nil ||
+            (!fixtureMode && installationMessage != nil) || operationNeedsAttention ||
+            settingsLocalError || settingsDiagnostic != nil || historyError != nil ||
+            contactsError != nil || discoveryUnavailable ||
+            ["Shortcut: Failed", "Shortcut: Timed out", "Shortcut: State error"]
+                .contains(history?.lastShortcutResult?.label ?? "") ||
+            ["Gap alert failed", "Gap alert timed out"]
+                .contains(history?.health.first(where: { $0.label.hasPrefix("Gap alert") })?.label ?? "")
     }
 
     func refreshContacts() async {
@@ -531,10 +544,10 @@ struct SnapchatNotifyApp: App {
                 Button("Advanced mode") { model.modeRequest = .advanced }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
                 Divider()
-                Button("Dashboard") { model.navigationRequest = .dashboard }.keyboardShortcut("1", modifiers: .command)
-                Button("Contacts") { model.navigationRequest = .contacts }.keyboardShortcut("2", modifiers: .command)
+                Button("Overview") { model.navigationRequest = .dashboard }.keyboardShortcut("1", modifiers: .command)
+                Button("People") { model.navigationRequest = .contacts }.keyboardShortcut("2", modifiers: .command)
                 Button("Settings") { model.navigationRequest = .settings }.keyboardShortcut("3", modifiers: .command)
-                Button("History") { model.navigationRequest = .history }.keyboardShortcut("4", modifiers: .command)
+                Button("Activity") { model.navigationRequest = .history }.keyboardShortcut("4", modifiers: .command)
                 Button("Diagnostics") { model.navigationRequest = .diagnostics }.keyboardShortcut("5", modifiers: .command)
             }
         }
@@ -549,16 +562,24 @@ struct SnapchatNotifyApp: App {
 struct MenuContent: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(InterfaceNavigation.preferenceKey) private var modeValue = InterfaceMode.simple.rawValue
     var body: some View {
-        Text(model.fixtureMode ? "FIXTURE — simulated" : "Monitor: \(model.status?.overall.level.rawValue ?? "Unknown")")
+        let mode = InterfaceNavigation.mode(stored: modeValue)
+        let summary = OverviewPresentation(status: model.status, hasRefreshed: model.refreshedAt != nil,
+                                           history: model.history, historyUnavailable: model.historyError != nil,
+                                           settings: model.loadedSettings, requiresAttention: model.overviewNeedsAttention)
+        Text(model.fixtureMode ? "FIXTURE — simulated" :
+             (mode == .simple ? summary.headline : "Monitor: \(model.status?.overall.level.rawValue ?? "Unknown")"))
         Button("Open Snapchat Notify") {
             openWindow(id: "main")
             NSApplication.shared.activate(ignoringOtherApps: true)
         }
-        Text("Delivery unverified")
+        Text(mode == .simple ? "Delivery can’t be confirmed" : "Delivery unverified")
         Divider()
         MenuMonitoringControls()
-        if let message = model.operationMessage { Text(message) }
+        if let message = model.operationMessage {
+            Text(mode == .simple ? (model.operationNeedsAttention ? "The last action needs attention." : "Check current status for the last request.") : message)
+        }
         Divider()
         Button("Quit app") { NSApplication.shared.terminate(nil) }
     }
@@ -579,42 +600,34 @@ struct MainView: View {
     }
 
     private func attention(_ message: String, destination: AttentionDestination) -> some View {
-        HStack {
-            Text(message).frame(maxWidth: .infinity, alignment: .leading)
+        StatusNotice(message: message) {
             Button("Review in Advanced") { showAdvanced(destination) }
-        }.padding(8).background(.orange.opacity(0.25))
+        }
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
-                Text("Interface").foregroundStyle(.secondary)
-                Spacer()
-                Picker("Interface mode", selection: Binding(
-                    get: { mode },
-                    set: { next in
-                        selection = InterfaceNavigation.landing(selection, in: next)
-                        modeValue = next.rawValue
-                    })) {
-                    ForEach(InterfaceMode.allCases, id: \.self) { item in
-                        Text(item.title).tag(item)
-                    }
-                }.pickerStyle(.segmented).frame(width: 210)
-                    .accessibilityLabel("Interface mode")
-            }.padding(.horizontal, 12).padding(.vertical, 8)
+          ScrollView {
+           VStack(spacing: 6) {
             if model.fixtureMode {
                 Text("FIXTURE MODE — simulated probes; not live monitoring")
                     .frame(maxWidth: .infinity).padding(6).background(.orange.opacity(0.25))
             }
             if model.discoveryActive {
-                Text("Contact discovery is active until \(dateText(model.discoveryStatus?.expires.map { Date(timeIntervalSince1970: $0 / 1000) })) — titles and UUID candidates may be stored locally.")
-                    .frame(maxWidth: .infinity).padding(6).background(.yellow.opacity(0.25))
+                HStack {
+                    Label("Finding people until \(dateText(model.discoveryStatus?.expires.map { Date(timeIntervalSince1970: $0 / 1000) })). Names may be saved on this Mac.", systemImage: "person.2")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button("Manage") { selection = .contacts }
+                }.padding(12).background(.yellow.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
             } else if model.discoveryUnavailable {
-                attention("Discovery status is unavailable; discovery may still be active.", destination: .contacts)
+                attention("Finding people may still be on. Check People to review it.", destination: .contacts)
             }
             if let message = model.migrationMessage {
-                HStack {
-                    Text(message).frame(maxWidth: .infinity, alignment: .leading)
+                StatusNotice(message: mode == .simple ?
+                    (model.migrationBlocked ? "A previous update or move needs recovery before controls can be used." :
+                        (model.migrationDiagnostic != nil || model.runtimeDiagnostic != nil ?
+                         "An update or move needs attention. Review the details in Advanced." :
+                         "The last update or move finished. Review its details in Advanced.")) : message) {
                     if model.migrationBlocked {
                         if model.runtimeRecovery {
                             Button("Recover runtime update") { Task { await model.runRuntimeUpdate(recover: true) } }
@@ -627,20 +640,21 @@ struct MainView: View {
                     if model.migrationBlocked || model.migrationDiagnostic != nil || model.runtimeDiagnostic != nil {
                         Button("Review in Advanced") { showAdvanced(.recovery) }
                     }
-                }.frame(maxWidth: .infinity).padding(8).background(.orange.opacity(0.25))
+                }
             }
             if mode == .simple {
                 if let status = model.status, status.overall.level != .healthy {
-                    attention("Monitoring needs attention: \(status.overall.detail).", destination: .monitoring)
+                    attention("Monitoring needs attention. Activity may be missed.", destination: .monitoring)
                 } else if model.checkout != nil && model.status == nil && model.refreshedAt != nil {
                     attention("Monitoring status is unavailable.", destination: .monitoring)
                 }
-                if let message = model.installationMessage, !model.fixtureMode {
-                    attention(message, destination: .monitoring)
+                if model.installationMessage != nil && !model.fixtureMode {
+                    attention("The monitoring setup needs attention.", destination: .monitoring)
                 }
-                if model.operationNeedsAttention, let message = model.operationMessage {
-                    attention(message, destination: model.settingsDiagnostic == nil ? .monitoring : .settings)
-                } else if model.settingsDiagnostic != nil || model.settingsLocalError {
+                if model.operationNeedsAttention, model.operationMessage != nil {
+                    attention("The last action could not be completed.", destination: model.settingsDiagnostic == nil ? .monitoring : .settings)
+                }
+                if model.settingsDiagnostic != nil || model.settingsLocalError {
                     attention("Settings need attention before they can be applied.", destination: .settings)
                 }
                 if model.historyError != nil {
@@ -648,48 +662,68 @@ struct MainView: View {
                 }
                 if let alert = model.history?.health.first(where: { $0.label.hasPrefix("Gap alert") }),
                    ["Gap alert failed", "Gap alert timed out"].contains(alert.label) {
-                    attention("\(alert.label).", destination: .history)
+                    attention("A monitoring alert did not complete.", destination: .history)
                 }
                 if let shortcut = model.history?.lastShortcutResult,
                    ["Shortcut: Failed", "Shortcut: Timed out", "Shortcut: State error"].contains(shortcut.label) {
-                    attention("\(shortcut.label).", destination: .history)
+                    attention("The last Shortcut needs attention.", destination: .history)
                 }
                 if model.contactsError != nil {
                     attention("Contacts need attention.", destination: .contacts)
                 }
             }
-            if model.checkout == nil && selection != .diagnostics {
-                VStack(spacing: 14) {
-                    Image(systemName: "folder.badge.questionmark").font(.system(size: 40))
-                    Text("Choose your existing checkout").font(.title2.bold())
-                    Text("The app reads the existing monitor files in place. It does not start or stop monitoring.")
-                        .multilineTextAlignment(.center).foregroundStyle(.secondary)
-                    Button("Choose folder…") { model.chooseCheckout() }
-                }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                NavigationSplitView {
-                    List(InterfaceNavigation.sections(for: mode), selection: $selection) { item in
-                        Text(item.title).tag(item)
-                    }.accessibilityLabel("Sections").navigationSplitViewColumnWidth(min: 150, ideal: 180)
+           }.padding(.horizontal, 12).padding(.top, 8)
+          }.fixedSize(horizontal: false, vertical: true).frame(maxHeight: 180)
+            NavigationSplitView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Snapchat Notify").font(.headline)
+                            Text("MONITORING").font(.caption2.weight(.semibold))
+                                .tracking(0.8).foregroundStyle(.secondary)
+                        }.padding(.horizontal, 12).padding(.top, 12)
+                        Picker("Interface mode", selection: Binding(
+                            get: { mode },
+                            set: { next in
+                                selection = InterfaceNavigation.landing(selection, in: next)
+                                modeValue = next.rawValue
+                            })) {
+                            ForEach(InterfaceMode.allCases, id: \.self) { item in
+                                Text(item.title).tag(item)
+                            }
+                        }.pickerStyle(.segmented).accessibilityLabel("Interface mode")
+                            .padding(.horizontal, 10)
+                        List(InterfaceNavigation.sections(for: mode), selection: $selection) { item in
+                            Label(item.title, systemImage: item.symbol).tag(item)
+                        }.accessibilityLabel("Sections")
+                    }.navigationSplitViewColumnWidth(min: 170, ideal: 195)
                 } detail: {
-                    ZStack {
-                        if selection != .settings {
-                            Group {
-                                switch selection {
-                                case .history: HistoryView()
-                                case .diagnostics: DiagnosticsView()
-                                case .contacts: ContactsView(chooseTarget: { selection = .settings })
-                                default: DashboardView(mode: mode)
+                    if model.checkout == nil && selection != .diagnostics {
+                        VStack(spacing: 14) {
+                            Image(systemName: "folder.badge.questionmark").font(.system(size: 40))
+                            Text("Choose your existing setup").font(.title2.bold())
+                            Text("Select the folder containing your current setup. This won’t start or stop monitoring.")
+                                .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                            Button("Choose folder…") { model.chooseCheckout() }
+                        }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ZStack {
+                            if selection != .settings {
+                                Group {
+                                    switch selection {
+                                    case .history: HistoryView()
+                                    case .diagnostics: DiagnosticsView()
+                                    case .contacts: ContactsView(mode: mode, chooseTarget: { selection = .settings })
+                                    default: DashboardView(mode: mode)
+                                    }
                                 }
                             }
-                        }
-                        SettingsView(mode: mode)
-                            .opacity(selection == .settings ? 1 : 0)
-                            .allowsHitTesting(selection == .settings)
-                            .accessibilityHidden(selection != .settings)
-                    }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            SettingsView(mode: mode)
+                                .opacity(selection == .settings ? 1 : 0)
+                                .allowsHitTesting(selection == .settings)
+                                .accessibilityHidden(selection != .settings)
+                        }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    }
                 }
-            }
         }
         .onAppear {
             if !explanationSeen { showExplanation = true }
@@ -718,17 +752,17 @@ struct MainView: View {
         .alert("Simple and Advanced", isPresented: $showExplanation) {
             Button("Got it") { explanationSeen = true }
         } message: {
-            Text("Simple keeps everyday controls together. Switch to Advanced above for history, diagnostics and detailed settings. Monitoring does not change.")
+            Text("Simple keeps everyday controls together. Switch to Advanced in the sidebar for activity, diagnostics and detailed settings. Monitoring does not change.")
         }
     }
 }
 
-private func dateText(_ date: Date?) -> String {
+func dateText(_ date: Date?) -> String {
     guard let date else { return "Unknown" }
     return date.formatted(date: .abbreviated, time: .standard)
 }
 
-private func durationText(_ seconds: TimeInterval?) -> String {
+func durationText(_ seconds: TimeInterval?) -> String {
     guard let seconds else { return "None reported" }
     return "\(Int(seconds)) seconds"
 }
@@ -744,64 +778,6 @@ struct SignalRow: View {
                 Text(signal.detail).foregroundStyle(.secondary)
             }
         }.padding(.vertical, 3)
-    }
-}
-
-struct DashboardView: View {
-    @EnvironmentObject private var model: AppModel
-    let mode: InterfaceMode
-    private func simpleStatus(_ status: Status) -> (String, String) {
-        switch status.overall.level {
-        case .healthy:
-            return ("Healthy", "Monitoring checks are healthy. Sign-in and notification delivery are not verified.")
-        case .degraded:
-            return ("Reconnecting or gap", "Monitoring may be interrupted. Activity can be missed.")
-        case .down where status.watcher.level != .down && status.gapDuration != nil:
-            return ("Reconnecting or gap", "Monitoring reports a gap. Activity can be missed.")
-        default:
-            return ("Needs attention", "Monitoring is stopped or cannot be verified. Review the warning above.")
-        }
-    }
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("Dashboard").font(.largeTitle.bold())
-                Text("The app is open; monitoring runs separately.").foregroundStyle(.secondary)
-                MonitoringControls()
-                if let message = model.operationMessage { Text(message).foregroundStyle(.secondary) }
-                if let message = model.installationMessage { Text(message).foregroundStyle(.orange) }
-                if let status = model.status {
-                    if mode == .simple {
-                        let summary = simpleStatus(status)
-                        Text(summary.0).font(.largeTitle.bold())
-                        Text(summary.1).foregroundStyle(.secondary)
-                        Text("Target: \(model.selectedContactName)")
-                        Text("Last activity: \(model.history == nil ? "Unknown" : model.history?.lastEvent.map { "\($0.type.label) — \(dateText($0.observedAt))" } ?? "None recorded")")
-                        Text("Last Shortcut: \(model.history == nil ? "Unknown" : model.history?.lastShortcutResult.map { "\($0.label) — \(dateText($0.observedAt))" } ?? "None recorded")")
-                    } else {
-                        SignalRow(title: "Overall monitoring", signal: status.overall)
-                        SignalRow(title: "Watcher", signal: status.watcher)
-                        SignalRow(title: "Chrome connection", signal: status.chrome)
-                        SignalRow(title: "Snapchat page", signal: status.page)
-                        SignalRow(title: "Automatic recovery", signal: status.recovery)
-                        Divider()
-                        Text("Signed in: Unknown   •   Event delivery: Unverified")
-                        Text("\(model.selectedContactName) configured: \(status.targetConfigured.map { $0 ? "Yes" : "No" } ?? "Unknown")")
-                        Text("Active gap: \(status.gapDuration == nil ? "None reported" : "\(durationText(status.gapDuration)) — \(status.gapReason)")")
-                        Text("Last healthy: \(dateText(status.lastHealthyAt))")
-                        Text("Last gap duration: \(durationText(status.lastGapDuration))")
-                        Text("Last event: \(model.history?.lastEvent.map { "\($0.type.label) — \(dateText($0.observedAt))" } ?? "Unknown")")
-                        Text("Last successful Shortcut: \(dateText(model.history?.lastShortcut))")
-                        Text("Last heartbeat: \(dateText(status.updatedAt))")
-                    }
-                } else {
-                    Text(model.refreshedAt == nil ? "Checking monitoring…" : (mode == .simple ? "Needs attention" : "Status unavailable"))
-                        .font(.title2).foregroundStyle(.secondary)
-                }
-                if let error = model.historyError { Text(error).foregroundStyle(.red) }
-                Text("A healthy monitor cannot prove notification delivery or sign-in.").font(.caption).foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }
     }
 }
 

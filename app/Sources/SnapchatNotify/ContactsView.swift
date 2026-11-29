@@ -12,6 +12,7 @@ func contactDisplay(_ contact: Contact, among contacts: [Contact]) -> String {
 
 struct ContactsView: View {
     @EnvironmentObject private var model: AppModel
+    let mode: InterfaceMode
     let chooseTarget: () -> Void
     @State private var duration = 10
     @State private var editorOpen = false
@@ -23,35 +24,43 @@ struct ContactsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Contacts").font(.largeTitle.bold())
-                Text("Names and UUID candidates are stored locally only. A candidate is not a verified contact ID; group conversations may be ambiguous. Message bodies are not added to contacts.")
+                Text("People").font(.largeTitle.bold())
+                Text(mode == .simple ?
+                     "Names are saved only on this Mac. A conversation signal is not proof of a person’s identity; group conversations can be confusing." :
+                     "Names and UUID candidates are stored locally only. A candidate is not a verified contact ID; group conversations may be ambiguous. Message bodies are not added to contacts.")
                     .foregroundStyle(.secondary)
-                Text("Discovery is off by default. It records titles and candidates, including the current target when its existing UUID match succeeds. Non-target events and raw captures are not recorded. It expires automatically.")
+                Text(mode == .simple ?
+                     "Finding people is off until you turn it on. It saves names it observes, then turns off automatically. It doesn’t change who is monitored." :
+                     "Discovery is off by default. It records titles and candidates, including the current target when its existing UUID match succeeds. Non-target events and raw captures are not recorded. It expires automatically.")
                     .foregroundStyle(.secondary)
                 if model.fixtureMode {
                     Text("Fixture mode: contact changes and discovery are disabled.").foregroundStyle(.secondary)
                 }
-                if let error = model.contactsError { Text(error).foregroundStyle(.red) }
+                if let error = model.contactsError {
+                    Text(mode == .simple ? "People are unavailable. Review the details in Advanced." : error).foregroundStyle(.red)
+                }
                 HStack {
-                    Picker("Discovery duration", selection: $duration) {
+                    Picker(mode == .simple ? "Find people for" : "Discovery duration", selection: $duration) {
                         Text("10 minutes").tag(10)
                         Text("1 hour").tag(60)
                         Text("24 hours").tag(1440)
                     }.frame(width: 240)
                     if model.discoveryActive {
-                        Button("Stop discovery") { Task { await model.runContacts("stop") } }
+                        Button(mode == .simple ? "Stop finding people" : "Stop discovery") { Task { await model.runContacts("stop") } }
                     } else {
-                        Button("Start discovery") { Task { await model.runContacts("start", minutes: duration) } }
+                        Button(mode == .simple ? "Find people" : "Start discovery") { Task { await model.runContacts("start", minutes: duration) } }
                     }
                 }.disabled(model.busy || model.contactsLoading || model.fixtureMode || model.migrationBlocked)
                 HStack {
-                    Button("Nickname current target…") { editing = nil; input = ""; editorOpen = true }
-                    Button("Choose target…", action: chooseTarget)
+                    Button(mode == .simple ? "Nickname selected person…" : "Nickname current target…") { editing = nil; input = ""; editorOpen = true }
+                    Button(mode == .simple ? "Choose person…" : "Choose target…", action: chooseTarget)
                     Button("Forget all…") { forgetAll = true }
                         .disabled(model.contacts?.contacts.isEmpty != false)
                     Button("Refresh") { Task { await model.refreshContacts() } }
                 }.disabled(model.busy || model.contactsLoading || model.fixtureMode || model.migrationBlocked)
-                Text("Unselected, unnamed discoveries expire after 14 days. Selected and nicknamed entries remain until forgotten. Forgetting removes the contact and its local history labels, not the configured target or automation.")
+                Text(mode == .simple ?
+                     "Unselected people without a nickname are removed after 14 days. Selected and nicknamed people stay until forgotten. Forgetting doesn’t change your selected person or actions." :
+                     "Unselected, unnamed discoveries expire after 14 days. Selected and nicknamed entries remain until forgotten. Forgetting removes the contact and its local history labels, not the configured target or automation.")
                     .foregroundStyle(.secondary)
                 if let contacts = model.contacts?.contacts {
                     if contacts.isEmpty { Text("No saved contacts.").foregroundStyle(.secondary) }
@@ -60,7 +69,7 @@ struct ContactsView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(contactDisplay(contact, among: contacts)).font(.headline)
                                 HStack {
-                                    if contact.selected { Text("Current target") }
+                                    if contact.selected { Text(mode == .simple ? "Selected person" : "Current target") }
                                     if let stamp = contact.lastSeen, let date = parseDate(stamp) {
                                         Text("Last seen \(date, style: .relative) ago")
                                     }
@@ -68,9 +77,9 @@ struct ContactsView: View {
                                 }.font(.caption).foregroundStyle(.secondary)
                                 if contact.multipleNames || contact.duplicateName {
                                     Text(contact.multipleNames && contact.duplicateName ?
-                                         "Several names and candidates overlap; verify before selecting." :
-                                         contact.multipleNames ? "Several titles were observed for this candidate." :
-                                         "This name was observed for multiple candidates.")
+                                         (mode == .simple ? "Several names and conversations overlap; check before selecting." : "Several names and candidates overlap; verify before selecting.") :
+                                         contact.multipleNames ? (mode == .simple ? "Several names were seen for this conversation." : "Several titles were observed for this candidate.") :
+                                         (mode == .simple ? "This name was seen for multiple conversations." : "This name was observed for multiple candidates."))
                                         .font(.caption).foregroundStyle(.orange)
                                 }
                             }
@@ -89,7 +98,7 @@ struct ContactsView: View {
         }
         .sheet(isPresented: $editorOpen) {
             VStack(alignment: .leading, spacing: 12) {
-                Text(editing == nil ? "Nickname current target" : "Rename contact").font(.title2.bold())
+                Text(editing == nil ? (mode == .simple ? "Nickname selected person" : "Nickname current target") : "Rename contact").font(.title2.bold())
                 Text("The nickname stays on this Mac and overrides any observed title.").foregroundStyle(.secondary)
                 TextField("Nickname", text: $input).textFieldStyle(.roundedBorder)
                 HStack {
@@ -112,13 +121,15 @@ struct ContactsView: View {
             }
             Button("Cancel", role: .cancel) { forgetContact = nil }
         } message: {
-            Text("The stored names, candidate and local history labels will be removed. The configured target is not changed.")
+            Text(mode == .simple ? "Saved names and activity labels will be removed. Your selected person won’t change." :
+                 "The stored names, candidate and local history labels will be removed. The configured target is not changed.")
         }
         .alert("Forget all contacts?", isPresented: $forgetAll) {
             Button("Forget all", role: .destructive) { Task { await model.runContacts("forget-all") } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("All stored names, candidates and local history labels will be removed. The configured target is not changed.")
+            Text(mode == .simple ? "All saved names and activity labels will be removed. Your selected person won’t change." :
+                 "All stored names, candidates and local history labels will be removed. The configured target is not changed.")
         }
     }
 }
