@@ -12,7 +12,7 @@ struct MonitoringControls: View {
             Button("Restart") { restartConfirmation = true }
             Button("Open Snapchat Web") { Task { await model.runControl("open") } }
         }
-        .disabled(model.busy || model.fixtureMode)
+        .disabled(model.busy || model.fixtureMode || model.migrationBlocked)
         .alert("Stop monitoring?", isPresented: $stopConfirmation) {
             Button("Stop monitoring", role: .destructive) { Task { await model.runControl("stop") } }
             Button("Cancel", role: .cancel) {}
@@ -31,18 +31,18 @@ struct MonitoringControls: View {
 struct MenuMonitoringControls: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
-        Button("Start") { Task { await model.runControl("start") } }.disabled(model.busy || model.fixtureMode)
+        Button("Start") { Task { await model.runControl("start") } }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)
         Button("Stop…") {
             if confirm("Stop monitoring?", "Both agents will be unloaded for this login. Monitoring will be off; notifications may be missed. The plists remain installed and resume at next login.", "Stop") {
                 Task { await model.runControl("stop") }
             }
-        }.disabled(model.busy || model.fixtureMode)
+        }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)
         Button("Restart…") {
             if confirm("Restart monitoring?", "Chrome and the watcher will restart; events during the gap may be missed.", "Restart") {
                 Task { await model.runControl("restart") }
             }
-        }.disabled(model.busy || model.fixtureMode)
-        Button("Open Snapchat Web") { Task { await model.runControl("open") } }.disabled(model.busy || model.fixtureMode)
+        }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)
+        Button("Open Snapchat Web") { Task { await model.runControl("open") } }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)
     }
 
     private func confirm(_ title: String, _ detail: String, _ action: String) -> Bool {
@@ -100,7 +100,7 @@ struct SettingsView: View {
                             else { error = nil; showReview = true }
                         } catch { self.error = error.localizedDescription }
                     }
-                }.disabled(model.busy)
+                }.disabled(model.busy || model.migrationBlocked)
             } else {
                 Button("Reload settings") { load() }.disabled(model.busy)
             }
@@ -150,7 +150,7 @@ struct SettingsView: View {
                         Button("Apply") {
                             showReview = false
                             Task { if await model.applySettings(document, draft: draft) { load() } }
-                        }.disabled(model.busy || model.fixtureMode)
+                        }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)
                     }
                     if model.fixtureMode { Text("Fixture mode: apply is disabled.").foregroundStyle(.secondary) }
                 }.padding(24).frame(width: 550, height: 420)

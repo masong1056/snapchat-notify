@@ -82,7 +82,9 @@ public protocol AgentClient {
     func bootstrap(_ agent: Agent) throws
     func bootout(_ agent: Agent) throws
     func kickstart(_ agent: Agent) throws
+    func verifyExecution() throws
 }
+public extension AgentClient { func verifyExecution() throws {} }
 
 /// Only agents owned by the selected checkout may be controlled.
 public struct LaunchctlClient: AgentClient {
@@ -98,6 +100,12 @@ public struct LaunchctlClient: AgentClient {
         self.runner = runner
     }
     private var domain: String { "gui/\(uid)" }
+    public var isManaged: Bool {
+        checkout == home.appendingPathComponent("Library/Application Support/SnapchatNotify").standardizedFileURL
+    }
+    public var helperDirectory: URL {
+        checkout.appendingPathComponent(isManaged ? "runtime/helper" : "helper", isDirectory: true)
+    }
     private func plist(_ agent: Agent) -> URL {
         home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist")
     }
@@ -132,6 +140,28 @@ public struct LaunchctlClient: AgentClient {
         catch { throw ControlError.unavailable("Cannot verify agent ownership for this checkout.") }
     }
     public func installed(_ agent: Agent) throws -> Bool { try ownedData(agent) != nil }
+    public func verifyExecution() throws {
+        guard isManaged else { return }
+        _ = try nodePath()
+        let manifestData = try Data(contentsOf: checkout.appendingPathComponent("runtime/manifest.json"))
+        let manifestHash = SHA256.hash(data: manifestData).map { String(format: "%02x", $0) }.joined()
+        guard let data = try ownedData(.chrome),
+              let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+              plist["Label"] as? String == Agent.chrome.rawValue,
+              let args = plist["ProgramArguments"] as? [String],
+              args == [checkout.appendingPathComponent("runtime/node").path,
+                       helperDirectory.appendingPathComponent("agent-runner.js").path,
+                       checkout.appendingPathComponent("helper/data/agent-logs/chrome").path, "quiet",
+                       "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                       "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222",
+                       "--user-data-dir=\(home.appendingPathComponent("SnapChrome").path)", "https://www.snapchat.com/web"],
+              let environment = plist["EnvironmentVariables"] as? [String: String],
+              environment == ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                              "SNAP_HOME": checkout.appendingPathComponent("helper").path,
+                              "SNAP_RUNTIME_SHA256": manifestHash] else {
+            throw ControlError.unavailable("Managed Chrome agent arguments could not be verified.")
+        }
+    }
     public func nodePath() throws -> String {
         guard let data = try ownedData(.watcher) else {
             throw ControlError.unavailable("Watcher agent plist is missing; cannot find its Node executable.")
@@ -139,10 +169,26 @@ public struct LaunchctlClient: AgentClient {
         guard let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
               plist["Label"] as? String == Agent.watcher.rawValue,
               let args = plist["ProgramArguments"] as? [String], args.count >= 7,
-              args[0].hasPrefix("/"), args[1] == checkout.appendingPathComponent("helper/agent-runner.js").path,
+              args[0].hasPrefix("/"), args[1] == helperDirectory.appendingPathComponent("agent-runner.js").path,
               args[3] == "capture", args[4] == args[0],
-              args[5] == checkout.appendingPathComponent("helper/cli.js").path, args[6] == "watch" else {
+              args[5] == helperDirectory.appendingPathComponent("cli.js").path, args[6] == "watch" else {
             throw ControlError.unavailable("Watcher agent arguments do not match this checkout; cannot verify Node.")
+        }
+        if isManaged {
+            let environment = plist["EnvironmentVariables"] as? [String: String]
+            _ = try ManagedRuntime().verify(at: checkout.appendingPathComponent("runtime"))
+            let manifestData = try Data(contentsOf: checkout.appendingPathComponent("runtime/manifest.json"))
+            let manifestHash = SHA256.hash(data: manifestData).map { String(format: "%02x", $0) }.joined()
+            guard args == [checkout.appendingPathComponent("runtime/node").path,
+                           helperDirectory.appendingPathComponent("agent-runner.js").path,
+                           checkout.appendingPathComponent("helper/data/agent-logs/watcher").path,
+                           "capture", checkout.appendingPathComponent("runtime/node").path,
+                           helperDirectory.appendingPathComponent("cli.js").path, "watch", "--discovery"],
+                  environment == ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+                                  "SNAP_HOME": checkout.appendingPathComponent("helper").path,
+                                  "SNAP_RUNTIME_SHA256": manifestHash] else {
+                throw ControlError.unavailable("Managed watcher paths do not match the owned installation.")
+            }
         }
         guard FileManager.default.isExecutableFile(atPath: args[0]) else {
             throw ControlError.unavailable("The Node executable recorded by the watcher agent is unavailable or not executable.")
@@ -163,6 +209,7 @@ public struct LaunchctlClient: AgentClient {
     }
     public func bootstrap(_ agent: Agent) throws {
         guard try installed(agent) else { throw ControlError.unavailable("Agent not installed. Run install-agent in Terminal.") }
+        try verifyExecution()
         guard try runner.run("/bin/launchctl", ["bootstrap", domain, plist(agent).path], timeout: 10) == 0 else {
             throw ControlError.failed("Could not start \(agent.rawValue).")
         }
@@ -175,6 +222,7 @@ public struct LaunchctlClient: AgentClient {
     }
     public func kickstart(_ agent: Agent) throws {
         guard try installed(agent) else { throw ControlError.unavailable("Agent ownership cannot be verified.") }
+        try verifyExecution()
         guard try runner.run("/bin/launchctl", ["kickstart", "-k", "\(domain)/\(agent.rawValue)"], timeout: 10) == 0 else {
             throw ControlError.failed("Could not restart \(agent.rawValue).")
         }
@@ -197,6 +245,7 @@ public struct AgentController {
     }
     public func start() throws {
         try requireInstalled()
+        try client.verifyExecution()
         var watcherStarted = false
         for agent in Agent.allCases {
             if try !client.loaded(agent) {
@@ -218,6 +267,7 @@ public struct AgentController {
     }
     public func restart() throws {
         try requireInstalled()
+        try client.verifyExecution()
         for agent in Agent.allCases {
             guard try client.loaded(agent) else { throw ControlError.unavailable("Monitoring is stopped. Start it before restarting.") }
         }
@@ -231,6 +281,7 @@ public struct AgentController {
         guard try client.installed(.watcher), try client.loaded(.watcher) else {
             throw ControlError.unavailable("Watcher agent is not installed and running; start it before applying settings.")
         }
+        try client.verifyExecution()
         try client.kickstart(.watcher)
         guard try client.loaded(.watcher) else { throw ControlError.failed("Watcher agent is not loaded after restart.") }
         try verifyWatcher()

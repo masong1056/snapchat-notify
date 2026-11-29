@@ -1,6 +1,6 @@
 # snapchat-notify
 
-## Native app (Stage 2)
+## Native app (Stage 3)
 
 The macOS 15+ app is an interface to the existing checkout and its two LaunchAgents. It reads state and history directly, without Node, so it can still show available information when the watcher is down. Closing the app leaves monitoring running. Select the existing checkout on first launch; nothing is copied or migrated. The chat-list extension is optional and is not needed by the app.
 
@@ -11,6 +11,8 @@ sh app/build-app.sh
 ```
 
 This builds an arm64/x86_64 app, ad-hoc signs it, verifies it, and creates `app/build/Snapchat Notify.zip`. AirDrop the ZIP to the Pro.
+
+The build downloads the pinned Node.js 24.22.3 LTS macOS arm64 and x64 archives from nodejs.org on first use, compares their SHA-256 values with the official checksum list **and** the pinned values in `app/runtime-node.json`, and caches them under `~/Library/Caches/SnapchatNotify/`. This verifies hashes, not the Node release team's cryptographic signature. No binaries are committed. The app includes the Node license, source archive hashes, and a per-file runtime hash manifest. Its ad-hoc signature does not enable hardened runtime, which would require an appropriate JIT entitlement.
 
 **Pro — install:** double-click the ZIP in Downloads, then move `Snapchat Notify.app` to Applications. The app is ad-hoc signed, not notarized; a free Apple Developer account is sufficient and no account or certificate is needed for this build. If macOS blocks first launch, use Finder's right-click **Open**, and follow the macOS confirmation if offered. If needed, inspect the downloaded app and remove its quarantine attribute only after trusting the transferred build:
 
@@ -36,7 +38,19 @@ Open Snapchat Web checks that the loopback listener belongs to the expected Chro
 
 The app reports PID liveness, heartbeat, the loopback debugging endpoint and loaded-agent state independently. PID identity and restart policy are not verified; a hooked page does not establish sign-in, and **notification delivery is never verified**. A healthy overall state means recent checks, not guaranteed detection. History's processed state is unknown because the backend does not record it; the latest 500 events and 100 health records are displayed. The app displays no names, message content or target UUID. It reads the existing SQLite database in read-only mode; SQLite may need its existing WAL/shared-memory files.
 
-LaunchAgents require a logged-in GUI session; no monitoring occurs before login, while the machine sleeps, or while the watcher is stopped. FileVault may prevent reaching login until unlocked; a locked screen after login is different. No alerts can run during shutdown or sleep, and sleep-gap start times are approximate. A hooked `/web` page may still be signed out. UUID candidate semantics and delivery are not proven, and group chats are excluded. Stage 2 controls and settings require validation on the Pro; they have only been exercised with mocks and fixtures on the Air.
+LaunchAgents require a logged-in GUI session; no monitoring occurs before login, while the machine sleeps, or while the watcher is stopped. FileVault may prevent reaching login until unlocked; a locked screen after login is different. No alerts can run during shutdown or sleep, and sleep-gap start times are approximate. A hooked `/web` page may still be signed out. UUID candidate semantics and delivery are not proven, and group chats are excluded. Stage 3 migration has not yet been live-tested on the Pro.
+
+### Optional managed migration
+
+The existing checkout is still the default. Migration is **never automatic**: in Diagnostics, choose **Move to managed runtime…**, review the preview, and explicitly confirm. Back up the checkout data, config and two LaunchAgent plists first, including a SQLite-consistent backup of history. Migration requires both owned agents to be loaded and the monitor healthy, valid config, free disk space, known regular data files, and a writable new destination. It copies, never moves, the config and data to `~/Library/Application Support/SnapchatNotify/helper/`; it backs up the old plists and config under `migration-backup/`. The SQLite backup includes committed WAL data and is checked for integrity and matching event/health/trigger counts. Locks and the old ownership record are not copied. Existing raw captures, if present, are copied privately; their contents are not displayed. Unknown files in `helper/data` make migration refuse rather than omit them.
+
+The app copies its verified Node and backend to `~/Library/Application Support/SnapchatNotify/runtime/`, verifies hashes after copying, and removes quarantine only from those copied runtime files. It stops both old agents before replacing their plists, then loads the same labels against that stable runtime and data directory. It verifies a fresh live watcher PID/heartbeat and monitor recovery. The app itself remains only an interface: launchd is still the sole supervisor, and moving or quitting the app does not stop monitoring. **Activity may be missed during the switch.** The checkout and its data remain; its agent plists are backed up rather than deleted.
+
+If migration fails, it attempts to restore the original agents. If interrupted or recovery fails, the app blocks controls and settings and offers **Recover migration** on the next launch; do not manually start other copies while recovering. It refuses to overwrite agent files changed by another process. Recovery keeps the managed files and backups, even on failure. If preparation failed before a journal was written, monitoring was not stopped; inspect and preserve the incomplete `~/Library/Application Support/SnapchatNotify` folder before moving it aside manually to retry. Never remove it if it contains data you need.
+
+To revert a completed migration manually, first stop both agents using the app and confirm monitoring is off. Back up the managed folder separately; **events recorded after migration remain there and are not merged into the old checkout**. Restore each plist from `migration-backup/` to `~/Library/LaunchAgents/` (do not overwrite plists changed by another application), choose the original checkout in Diagnostics, then Start and verify the original watcher and Chrome. Do not copy the old config over a newer externally edited file. The managed folder and both histories remain until you explicitly deal with them. A fresh-install wizard and runtime update flow are not yet implemented; Diagnostics reports whether the installed runtime matches or differs from the app bundle, and whether its Node version is older.
+
+For manual CLI use, an absolute `SNAP_HOME` relocates config to `$SNAP_HOME/config.json` and writable state to `$SNAP_HOME/data/`; without it, the legacy checkout layout is unchanged. `status --json` identifies the layout without exposing its path. Managed agents set `SNAP_HOME` themselves.
 
 For development-only simulated data, create a **new** absolute fixture directory using `node app/create-fixture.js /absolute/new/path healthy` (Node 22.13+), and launch the app with `--fixture /absolute/new/path`. Fixture mode labels itself as simulated and never probes real agents or Chrome. `degraded` and `down` fixtures can be generated instead of `healthy`; do not point fixture mode at real data. The fixture accepts `--fixture-state down` to simulate an unreachable debug endpoint.
 

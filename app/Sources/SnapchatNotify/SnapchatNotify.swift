@@ -16,6 +16,9 @@ final class AppModel: ObservableObject {
     @Published var operationMessage: String?
     @Published var installationMessage: String?
     @Published var settingsDiagnostic: String?
+    @Published var migrationBlocked = false
+    @Published var migrationMessage: String?
+    @Published var migrationDiagnostic: String?
     let fixtureMode: Bool
     private let fixtureState: String
     private var refreshing = false
@@ -43,6 +46,24 @@ final class AppModel: ObservableObject {
                 checkout = candidates.map { home.appendingPathComponent($0, isDirectory: true) }.first(where: Self.isCheckout)
                 if let checkout { UserDefaults.standard.set(checkout.path, forKey: "checkoutPath") }
             }
+            let migration = LiveMigrationChecks().service()
+            do {
+                if let journal = try migration.journal() {
+                    if journal.state == "pending" {
+                        migrationBlocked = true
+                        migrationMessage = "An interrupted migration requires recovery before monitoring controls or settings can be used."
+                    } else if journal.state == "complete",
+                              !UserDefaults.standard.bool(forKey: "managedAdoptionApplied"),
+                              checkout?.standardizedFileURL.path == URL(fileURLWithPath: journal.source).standardizedFileURL.path {
+                        checkout = migration.destination
+                        UserDefaults.standard.set(migration.destination.path, forKey: "checkoutPath")
+                        UserDefaults.standard.set(true, forKey: "managedAdoptionApplied")
+                    }
+                }
+            } catch {
+                migrationBlocked = true
+                migrationMessage = "The migration journal cannot be verified. Monitoring controls and settings are disabled."
+            }
         }
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.refresh() }
@@ -50,11 +71,14 @@ final class AppModel: ObservableObject {
     }
 
     static func isCheckout(_ url: URL) -> Bool {
-        FileManager.default.fileExists(atPath: url.appendingPathComponent("helper/cli.js").path)
+        FileManager.default.fileExists(atPath: url.appendingPathComponent("helper/cli.js").path) ||
+            (url.standardizedFileURL == FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/SnapchatNotify").standardizedFileURL &&
+             FileManager.default.fileExists(atPath: url.appendingPathComponent("runtime/helper/cli.js").path))
     }
 
     func chooseCheckout() {
-        guard !fixtureMode else { return }
+        guard !fixtureMode, !busy, !migrationBlocked else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -70,6 +94,7 @@ final class AppModel: ObservableObject {
         }
         checkout = url
         UserDefaults.standard.set(url.path, forKey: "checkoutPath")
+        UserDefaults.standard.set(true, forKey: "managedAdoptionApplied")
         status = nil
         history = nil
         Task { await refresh() }
@@ -130,7 +155,7 @@ final class AppModel: ObservableObject {
     }
 
     func runControl(_ action: String) async {
-        guard !busy, let checkout else { return }
+        guard !busy, !migrationBlocked, let checkout else { return }
         guard !fixtureMode else { operationMessage = "Controls are disabled in fixture mode."; return }
         busy = true
         operationMessage = nil
@@ -181,7 +206,7 @@ final class AppModel: ObservableObject {
     }
 
     func applySettings(_ document: ConfigDocument, draft: SettingsDraft) async -> Bool {
-        guard !busy, let checkout else { return false }
+        guard !busy, !migrationBlocked, let checkout else { return false }
         guard !fixtureMode else { operationMessage = "Saving is disabled in fixture mode."; return false }
         busy = true
         operationMessage = nil
@@ -216,7 +241,8 @@ final class AppModel: ObservableObject {
                 try SettingsStore(checkout: checkout).apply(document: document, draft: draft,
                     validateBackend: {
                         stage = "validation"
-                        return try BackendValidator().validate(node: executable, checkout: checkout, candidate: $0)
+                        return try BackendValidator().validate(node: executable, checkout: checkout, candidate: $0,
+                                                               helperDirectory: client.helperDirectory)
                     },
                     restart: {
                         stage = "restart"
@@ -251,6 +277,51 @@ final class AppModel: ObservableObject {
         case .success: operationMessage = "Settings applied; watcher restarted with a new heartbeat."; return true
         case .failure(let error): operationMessage = error.localizedDescription; return false
         }
+    }
+
+    func runMigration(recover: Bool) async {
+        guard !busy, !fixtureMode, recover || (!migrationBlocked && checkout != nil) else { return }
+        guard let resources = Bundle.main.resourceURL else { migrationMessage = "Bundled runtime is unavailable."; return }
+        busy = true
+        migrationMessage = nil
+        migrationDiagnostic = nil
+        let source = checkout
+        if !recover { UserDefaults.standard.set(false, forKey: "managedAdoptionApplied") }
+        let bundle = resources.appendingPathComponent("runtime")
+        let result: Result<MigrationJournal?, Error> = await Task.detached(priority: .userInitiated) {
+            let service = LiveMigrationChecks().service()
+            do {
+                if recover { try service.recover() }
+                else if let source { try service.migrate(source: source, bundled: bundle) }
+                return .success(try service.journal())
+            } catch { return .failure(error) }
+        }.value
+        let service = LiveMigrationChecks().service()
+        do {
+            let journal = try service.journal()
+            migrationBlocked = journal?.state == "pending"
+            if journal?.state == "complete" {
+                self.checkout = service.destination
+                UserDefaults.standard.set(service.destination.path, forKey: "checkoutPath")
+                UserDefaults.standard.set(true, forKey: "managedAdoptionApplied")
+            } else if journal?.state == "rolled_back", let source = journal?.source {
+                self.checkout = URL(fileURLWithPath: source, isDirectory: true)
+                UserDefaults.standard.set(source, forKey: "checkoutPath")
+            }
+        } catch { migrationBlocked = true }
+        switch result {
+        case .success(let journal):
+            migrationMessage = journal?.state == "complete" ?
+                "Migration complete. The original checkout and its data remain in place." :
+                "Original agents were restored. Managed files and backups were retained."
+        case .failure(let error):
+            if error is MigrationError || error is ControlError || error is RuntimeError || error is ValidationFailure {
+                migrationMessage = error.localizedDescription
+            } else { migrationMessage = "Migration could not complete because of a local file or command error." }
+            migrationDiagnostic = "Migration diagnostic\n\(migrationMessage ?? "Unknown failure")\nJournal: \(migrationBlocked ? "recovery required" : "not pending")\nRaw command output and configuration values are withheld."
+        }
+        busy = false
+        await refresh()
     }
 }
 
@@ -297,6 +368,15 @@ struct MainView: View {
             if model.fixtureMode {
                 Text("FIXTURE MODE — simulated probes; not live monitoring")
                     .frame(maxWidth: .infinity).padding(6).background(.orange.opacity(0.25))
+            }
+            if let message = model.migrationMessage {
+                HStack {
+                    Text(message)
+                    if model.migrationBlocked {
+                        Button("Recover migration") { Task { await model.runMigration(recover: true) } }
+                            .disabled(model.busy || model.fixtureMode)
+                    }
+                }.frame(maxWidth: .infinity).padding(8).background(.orange.opacity(0.25))
             }
             if model.checkout == nil {
                 VStack(spacing: 14) {
@@ -439,6 +519,7 @@ struct HistoryView: View {
 
 struct DiagnosticsView: View {
     @EnvironmentObject private var model: AppModel
+    @State private var showMigration = false
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
@@ -448,7 +529,10 @@ struct DiagnosticsView: View {
                 Text("Chrome agent: \(agentText(model.status?.agents.chrome))")
                 Text("Watcher agent: \(agentText(model.status?.agents.watcher))")
                 Text("Monitor state schema: \(model.status?.updatedAt == nil ? "Unknown" : "1")")
-                Text("App: Stage 2 • macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
+                Text("App: Stage 3 • macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
+                if let checkout = model.checkout, LaunchctlClient(checkout: checkout).isManaged {
+                    Text(runtimeStatus(checkout))
+                }
                 Text("Refreshed: \(dateText(model.refreshedAt))")
                 ForEach(model.status?.diagnostics ?? [], id: \.self) { Text($0).foregroundStyle(.orange) }
                 if let error = model.historyError { Text(error).foregroundStyle(.red) }
@@ -459,10 +543,53 @@ struct DiagnosticsView: View {
                         NSPasteboard.general.setString(diagnostic, forType: .string)
                     }
                 }
-                if !model.fixtureMode { Button("Choose another checkout…") { model.chooseCheckout() } }
+                if let diagnostic = model.migrationDiagnostic {
+                    Text(diagnostic).textSelection(.enabled)
+                    Button("Copy migration diagnostic") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(diagnostic, forType: .string)
+                    }
+                }
+                if model.fixtureMode {
+                    Button("Preview migration…") { showMigration = true }
+                } else {
+                    Button("Choose another checkout…") { model.chooseCheckout() }.disabled(model.busy || model.migrationBlocked)
+                    if let checkout = model.checkout, !LaunchctlClient(checkout: checkout).isManaged {
+                        Button("Move to managed runtime…") { showMigration = true }.disabled(model.busy || model.migrationBlocked)
+                    }
+                }
                 Text("Actions only control the existing LaunchAgents.").foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
         }
+        .sheet(isPresented: $showMigration) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Review migration").font(.title2.bold())
+                Text("Monitoring stops briefly; activity during the switch may be missed. Agents require a logged-in GUI session.")
+                Text("Copy config and a SQLite-consistent history snapshot (including WAL changes) to ~/Library/Application Support/SnapchatNotify. Copy events, monitor state, trigger state, config backup, agent logs and raw captures if present. Unknown data files stop migration rather than being omitted.")
+                Text("Copy the bundled Node and backend to the managed runtime. Back up the current config and plists. Replace both owned LaunchAgent plists under their existing labels and restart them using the managed runtime. New locks and ownership records are created; old locks are not copied.")
+                Text("The original checkout and its data stay in place. If recovery is needed, managed files and backups are retained. The app will not supervise either process.")
+                HStack {
+                    Button("Cancel") { showMigration = false }
+                    Button("Migrate") {
+                        showMigration = false
+                        Task { await model.runMigration(recover: false) }
+                    }.disabled(model.busy || model.migrationBlocked || model.fixtureMode)
+                }
+                if model.fixtureMode { Text("Fixture mode: migration is disabled.").foregroundStyle(.secondary) }
+            }.padding(24).frame(width: 600)
+        }
+    }
+    private func runtimeStatus(_ checkout: URL) -> String {
+        guard let bundle = Bundle.main.resourceURL?.appendingPathComponent("runtime/manifest.json"),
+              let installed = try? JSONDecoder().decode(RuntimeManifest.self, from: Data(contentsOf: checkout.appendingPathComponent("runtime/manifest.json"))),
+              let bundled = try? JSONDecoder().decode(RuntimeManifest.self, from: Data(contentsOf: bundle)) else {
+            return "Managed runtime version: unknown"
+        }
+        if installed.nodeVersion.compare(bundled.nodeVersion, options: .numeric) == .orderedAscending {
+            return "Installed Node runtime is older than the bundled version; runtime update is not yet available."
+        }
+        return installed.bundle == bundled.bundle ? "Installed runtime matches the bundled version." :
+            "Installed runtime differs from the bundled version; update is not yet available."
     }
     private func agentText(_ state: Availability?) -> String {
         switch state {

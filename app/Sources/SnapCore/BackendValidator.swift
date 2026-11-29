@@ -34,6 +34,8 @@ public struct ValidationProcessRunner: ValidationRunning {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: node)
         process.arguments = arguments
+        process.environment = ["HOME": FileManager.default.homeDirectoryForCurrentUser.path,
+                               "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = files[0].1
         process.standardError = files[1].1
@@ -89,10 +91,11 @@ public struct BackendValidator {
         return allowed.contains(value) ? value : "Configuration is invalid or unreadable."
     }
 
-    public func validate(node: String, checkout: URL, candidate: URL) throws -> Bool {
+    public func validate(node: String, checkout: URL, candidate: URL, helperDirectory: URL? = nil) throws -> Bool {
         let result: ValidationResult
         do {
-            result = try runner.run(node: node, arguments: [checkout.appendingPathComponent("helper/cli.js").path,
+            let helper = helperDirectory ?? checkout.appendingPathComponent("helper")
+            result = try runner.run(node: node, arguments: [helper.appendingPathComponent("cli.js").path,
                                                            "config", "validate", candidate.path])
         } catch {
             let code: String, message: String

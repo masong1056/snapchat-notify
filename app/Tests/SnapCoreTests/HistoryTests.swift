@@ -40,6 +40,13 @@ final class HistoryTests: XCTestCase {
         XCTAssertEqual(filtered.lastEvent?.type, .snap)
         let oldest = try HistoryReader().read(database: file, newestFirst: false)
         XCTAssertEqual(oldest.events.map(\.type), [.chat, .snap])
+        let backup = root.appendingPathComponent("copy.sqlite")
+        try HistoryBackup().copy(from: file, to: backup)
+        let copied = try HistoryReader().read(database: backup)
+        XCTAssertEqual(copied.events.map(\.type), [.snap, .chat])
+        XCTAssertEqual(copied.health.count, 1)
+        XCTAssertEqual(copied.lastShortcut, result.lastShortcut)
+        XCTAssertThrowsError(try HistoryBackup().copy(from: file, to: backup))
     }
 
     func testMissingDatabaseIsNeverCreated() throws {
