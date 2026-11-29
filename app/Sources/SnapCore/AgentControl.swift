@@ -1,0 +1,209 @@
+import Foundation
+import Darwin
+import CryptoKit
+
+public enum ControlError: LocalizedError {
+    case unavailable(String), failed(String), timedOut(String)
+    public var errorDescription: String? {
+        switch self {
+        case .unavailable(let message), .failed(let message), .timedOut(let message): return message
+        }
+    }
+}
+
+public protocol CommandRunning {
+    func run(_ executable: String, _ arguments: [String], timeout: TimeInterval) throws -> Int32
+    func capture(_ executable: String, _ arguments: [String], timeout: TimeInterval) throws -> (Int32, String)
+}
+
+public struct ProcessRunner: CommandRunning {
+    public init() {}
+    public func run(_ executable: String, _ arguments: [String], timeout: TimeInterval) throws -> Int32 {
+        try execute(executable, arguments, timeout: timeout, output: FileHandle.nullDevice)
+    }
+    public func capture(_ executable: String, _ arguments: [String], timeout: TimeInterval) throws -> (Int32, String) {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("snap-command-\(UUID().uuidString)")
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+        guard fd >= 0 else { throw ControlError.failed("Cannot capture local command output.") }
+        let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        defer { try? output.close(); try? FileManager.default.removeItem(at: url) }
+        let code = try execute(executable, arguments, timeout: timeout, output: output)
+        let data = try Data(contentsOf: url)
+        guard data.count <= 1_048_576, let text = String(data: data, encoding: .utf8) else {
+            throw ControlError.failed("Invalid local command output.")
+        }
+        return (code, text)
+    }
+    private func execute(_ executable: String, _ arguments: [String], timeout: TimeInterval, output: FileHandle) throws -> Int32 {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { throw ControlError.failed("Could not run a required local command.") }
+        let deadline = Date().addingTimeInterval(timeout)
+        while process.isRunning && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+        if process.isRunning {
+            Darwin.kill(process.processIdentifier, SIGKILL)
+            process.waitUntilExit()
+            throw ControlError.timedOut("A local command timed out.")
+        }
+        process.waitUntilExit()
+        return process.terminationStatus
+    }
+}
+
+public enum Agent: String, CaseIterable {
+    case chrome = "com.snapchat-notify.chrome", watcher = "com.snapchat-notify.watcher"
+}
+
+public protocol AgentClient {
+    func installed(_ agent: Agent) throws -> Bool
+    func loaded(_ agent: Agent) throws -> Bool
+    func bootstrap(_ agent: Agent) throws
+    func bootout(_ agent: Agent) throws
+    func kickstart(_ agent: Agent) throws
+}
+
+/// Only agents owned by the selected checkout may be controlled.
+public struct LaunchctlClient: AgentClient {
+    public let checkout: URL
+    public let home: URL
+    public let uid: UInt32
+    public let runner: CommandRunning
+    public init(checkout: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser,
+                uid: UInt32 = getuid(), runner: CommandRunning = ProcessRunner()) {
+        self.checkout = checkout.standardizedFileURL
+        self.home = home.standardizedFileURL
+        self.uid = uid
+        self.runner = runner
+    }
+    private var domain: String { "gui/\(uid)" }
+    private func plist(_ agent: Agent) -> URL {
+        home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist")
+    }
+    private struct Manifest: Decodable {
+        struct Entry: Decodable { let label: String; let file: String; let hash: String }
+        let version: Int
+        let items: [Entry]
+    }
+    private func ownedData(_ agent: Agent) throws -> Data? {
+        let file = plist(agent)
+        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
+        do {
+            let attrs = try FileManager.default.attributesOfItem(atPath: file.path)
+            guard attrs[.type] as? FileAttributeType == .typeRegular else {
+                throw ControlError.unavailable("Agent file is not a regular file.")
+            }
+            let manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: checkout.appendingPathComponent("helper/data/agents.json")))
+            guard manifest.version == 1, let entry = manifest.items.first(where: { $0.label == agent.rawValue }),
+                  entry.file == file.path else { throw ControlError.unavailable("Agent is not owned by this checkout.") }
+            let data = try Data(contentsOf: file)
+            let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            guard digest == entry.hash else { throw ControlError.unavailable("Agent file changed; refusing to control it.") }
+            return data
+        } catch let error as ControlError { throw error }
+        catch { throw ControlError.unavailable("Cannot verify agent ownership for this checkout.") }
+    }
+    public func installed(_ agent: Agent) throws -> Bool { try ownedData(agent) != nil }
+    public func nodePath() throws -> String {
+        guard let data = try ownedData(.watcher),
+              let plist = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              plist["Label"] as? String == Agent.watcher.rawValue,
+              let args = plist["ProgramArguments"] as? [String], args.count >= 7,
+              args[0].hasPrefix("/"), args[1] == checkout.appendingPathComponent("helper/agent-runner.js").path,
+              args[3] == "capture", args[4] == args[0],
+              args[5] == checkout.appendingPathComponent("helper/cli.js").path, args[6] == "watch",
+              FileManager.default.isExecutableFile(atPath: args[0]) else {
+            throw ControlError.unavailable("The watcher agent's Node executable or arguments could not be verified.")
+        }
+        return args[0]
+    }
+    public func loaded(_ agent: Agent) throws -> Bool {
+        guard try runner.run("/bin/launchctl", ["print", domain], timeout: 5) == 0 else {
+            throw ControlError.unavailable("The logged-in GUI launchd session is unavailable.")
+        }
+        let (status, output) = try runner.capture("/bin/launchctl", ["print", "\(domain)/\(agent.rawValue)"], timeout: 5)
+        guard status == 0 else { return false }
+        let expected = "path = \(plist(agent).path)"
+        guard output.split(separator: "\n").contains(where: { $0.trimmingCharacters(in: .whitespaces) == expected }) else {
+            throw ControlError.unavailable("Loaded agent does not match the owned agent file; refusing to control it.")
+        }
+        return true
+    }
+    public func bootstrap(_ agent: Agent) throws {
+        guard try installed(agent) else { throw ControlError.unavailable("Agent not installed. Run install-agent in Terminal.") }
+        guard try runner.run("/bin/launchctl", ["bootstrap", domain, plist(agent).path], timeout: 10) == 0 else {
+            throw ControlError.failed("Could not start \(agent.rawValue).")
+        }
+    }
+    public func bootout(_ agent: Agent) throws {
+        guard try installed(agent) else { throw ControlError.unavailable("Agent ownership cannot be verified.") }
+        guard try runner.run("/bin/launchctl", ["bootout", "\(domain)/\(agent.rawValue)"], timeout: 10) == 0 else {
+            throw ControlError.failed("Could not stop \(agent.rawValue).")
+        }
+    }
+    public func kickstart(_ agent: Agent) throws {
+        guard try installed(agent) else { throw ControlError.unavailable("Agent ownership cannot be verified.") }
+        guard try runner.run("/bin/launchctl", ["kickstart", "-k", "\(domain)/\(agent.rawValue)"], timeout: 10) == 0 else {
+            throw ControlError.failed("Could not restart \(agent.rawValue).")
+        }
+    }
+}
+
+public struct AgentController {
+    public let client: AgentClient
+    public let verifyWatcher: () throws -> Void
+    public init(client: AgentClient, verifyWatcher: @escaping () throws -> Void) {
+        self.client = client
+        self.verifyWatcher = verifyWatcher
+    }
+    private func requireInstalled() throws {
+        for agent in Agent.allCases {
+            guard try client.installed(agent) else {
+                throw ControlError.unavailable("Agents are not installed for this checkout. Run node helper/cli.js install-agent in Terminal.")
+            }
+        }
+    }
+    public func start() throws {
+        try requireInstalled()
+        var watcherStarted = false
+        for agent in Agent.allCases {
+            if try !client.loaded(agent) {
+                try client.bootstrap(agent)
+                guard try client.loaded(agent) else { throw ControlError.failed("Agent did not load after starting.") }
+                if agent == .watcher { watcherStarted = true }
+            }
+        }
+        if watcherStarted { try verifyWatcher() }
+    }
+    public func stop() throws {
+        try requireInstalled()
+        for agent in [Agent.watcher, Agent.chrome] {
+            if try client.loaded(agent) {
+                try client.bootout(agent)
+                guard try !client.loaded(agent) else { throw ControlError.failed("Agent remains loaded after stopping.") }
+            }
+        }
+    }
+    public func restart() throws {
+        try requireInstalled()
+        for agent in Agent.allCases {
+            guard try client.loaded(agent) else { throw ControlError.unavailable("Monitoring is stopped. Start it before restarting.") }
+        }
+        for agent in Agent.allCases {
+            try client.kickstart(agent)
+            guard try client.loaded(agent) else { throw ControlError.failed("Agent is not loaded after restart.") }
+        }
+        try verifyWatcher()
+    }
+    public func restartWatcher() throws {
+        guard try client.installed(.watcher), try client.loaded(.watcher) else {
+            throw ControlError.unavailable("Watcher agent is not installed and running; start it before applying settings.")
+        }
+        try client.kickstart(.watcher)
+        guard try client.loaded(.watcher) else { throw ControlError.failed("Watcher agent is not loaded after restart.") }
+        try verifyWatcher()
+    }
+}

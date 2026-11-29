@@ -22,10 +22,12 @@ public struct AgentStates {
 public struct Signal {
     public let level: Level
     public let detail: String
+    public let label: String
 
-    public init(_ level: Level, _ detail: String) {
+    public init(_ level: Level, _ detail: String, label: String? = nil) {
         self.level = level
         self.detail = detail
+        self.label = label ?? level.rawValue
     }
 }
 
@@ -183,11 +185,11 @@ public func classify(state: MonitorState?, running: Availability, agents: AgentS
     else if running == .unknown { watcher = Signal(.unknown, "Watcher PID cannot be checked") }
     else if state == nil || future { watcher = Signal(.unknown, "Heartbeat unavailable or invalid") }
     else if stale { watcher = Signal(.degraded, "Heartbeat is stale; PID identity is not verified") }
-    else { watcher = Signal(.unverified, "PID is live and heartbeat is recent; PID identity is not verified") }
+    else { watcher = Signal(.unverified, "PID is live; process identity is not verified", label: "Running (heartbeat recent)") }
 
     let chrome: Signal
     switch endpoint {
-    case .available: chrome = Signal(.unverified, "Loopback debugging endpoint responded")
+    case .available: chrome = Signal(.unverified, "Loopback debugging endpoint responded", label: "Reachable")
     case .unavailable: chrome = Signal(.down, "Loopback debugging endpoint unreachable")
     case .unknown: chrome = Signal(.unknown, "Loopback debugging endpoint could not be verified")
     }
@@ -197,7 +199,7 @@ public func classify(state: MonitorState?, running: Availability, agents: AgentS
     } else if agents.chrome == .unknown || agents.watcher == .unknown {
         recovery = Signal(.unknown, "Agent status could not be verified")
     } else {
-        recovery = Signal(.unverified, "Both agents are loaded; restart policy is not verified")
+        recovery = Signal(.unverified, "Both agents are loaded; restart policy is not verified", label: "Agents loaded")
     }
 
     let page: Signal
@@ -208,7 +210,7 @@ public func classify(state: MonitorState?, running: Availability, agents: AgentS
     } else if state?.reason == "page-unattached" {
         page = Signal(.degraded, "Page not attached or hook unavailable")
     } else if state?.state == "healthy" && state?.reason == "none" {
-        page = Signal(.unverified, "Attachment reported by watcher; sign-in unknown")
+        page = Signal(.unverified, "Sign-in is unknown", label: "Attached (reported by watcher)")
     } else {
         page = Signal(.unknown, "Page attachment cannot currently be verified")
     }
