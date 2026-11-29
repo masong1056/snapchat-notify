@@ -527,8 +527,26 @@ final class AppModel: ObservableObject {
     }
 }
 
+private final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidUpdate(_ notification: Notification) {
+        guard let menu = NSApp.mainMenu else { return }
+        let hiddenActions: Set<Selector> = [
+            #selector(NSWindow.performClose(_:)),
+            #selector(NSWindow.toggleTabBar(_:)),
+            #selector(NSWindow.toggleTabOverview(_:))
+        ]
+        for item in menu.items {
+            guard let submenu = item.submenu else { continue }
+            for entry in submenu.items where entry.action.map(hiddenActions.contains) == true {
+                submenu.removeItem(entry)
+            }
+        }
+    }
+}
+
 @main
 struct SnapchatNotifyApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = AppModel()
     var body: some Scene {
         WindowGroup("Snapchat Notify", id: "main") {
@@ -539,6 +557,7 @@ struct SnapchatNotifyApp: App {
         }
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
+            CommandGroup(replacing: .newItem) {}
             CommandGroup(replacing: .appInfo) {
                 Button("About Snapchat Notify") {
                     NSApplication.shared.orderFrontStandardAboutPanel(options: [
