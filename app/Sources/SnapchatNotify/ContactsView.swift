@@ -76,9 +76,14 @@ struct ContactsView: View {
                             }
                             Spacer()
                             Button("Rename…") { editing = contact; input = contact.displayName; editorOpen = true }
+                                .accessibilityLabel("Rename \(contactDisplay(contact, among: contacts))")
                             Button("Forget…") { forgetContact = contact }
+                                .accessibilityLabel("Forget \(contactDisplay(contact, among: contacts))")
                         }.padding(.vertical, 4).disabled(model.busy || model.contactsLoading || model.migrationBlocked)
                     }
+                } else if model.contactsError == nil {
+                    Text(model.fixtureMode ? "Contacts are unavailable in fixture mode." : "Loading contacts…")
+                        .foregroundStyle(.secondary)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }

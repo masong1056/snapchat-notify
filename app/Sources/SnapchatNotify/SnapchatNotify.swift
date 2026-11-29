@@ -29,6 +29,8 @@ final class AppModel: ObservableObject {
     @Published var contactsLoading = false
     @Published var discoveryStatus: DiscoveryStatus?
     @Published var discoveryUnavailable = false
+    @Published var navigationRequest: AppSection?
+    @Published var modeRequest: InterfaceMode?
     let fixtureMode: Bool
     private let fixtureState: String
     private var refreshing = false
@@ -512,6 +514,30 @@ struct SnapchatNotifyApp: App {
                 .frame(minWidth: 760, minHeight: 540)
                 .task { await model.refresh() }
         }
+        .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Snapchat Notify") {
+                    NSApplication.shared.orderFrontStandardAboutPanel(options: [
+                        .credits: NSAttributedString(string: "Ad-hoc signed; not notarized.")
+                    ])
+                    NSApplication.shared.activate(ignoringOtherApps: true)
+                }
+            }
+            CommandMenu("Navigate") {
+                Button("Refresh") { Task { await model.refresh() } }
+                    .keyboardShortcut("r", modifiers: .command)
+                Button("Simple mode") { model.modeRequest = .simple }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+                Button("Advanced mode") { model.modeRequest = .advanced }
+                    .keyboardShortcut("a", modifiers: [.command, .shift])
+                Divider()
+                Button("Dashboard") { model.navigationRequest = .dashboard }.keyboardShortcut("1", modifiers: .command)
+                Button("Contacts") { model.navigationRequest = .contacts }.keyboardShortcut("2", modifiers: .command)
+                Button("Settings") { model.navigationRequest = .settings }.keyboardShortcut("3", modifiers: .command)
+                Button("History") { model.navigationRequest = .history }.keyboardShortcut("4", modifiers: .command)
+                Button("Diagnostics") { model.navigationRequest = .diagnostics }.keyboardShortcut("5", modifiers: .command)
+            }
+        }
         MenuBarExtra {
             MenuContent().environmentObject(model)
         } label: {
@@ -606,7 +632,7 @@ struct MainView: View {
             if mode == .simple {
                 if let status = model.status, status.overall.level != .healthy {
                     attention("Monitoring needs attention: \(status.overall.detail).", destination: .monitoring)
-                } else if model.checkout != nil && model.status == nil {
+                } else if model.checkout != nil && model.status == nil && model.refreshedAt != nil {
                     attention("Monitoring status is unavailable.", destination: .monitoring)
                 }
                 if let message = model.installationMessage, !model.fixtureMode {
@@ -644,7 +670,7 @@ struct MainView: View {
                 NavigationSplitView {
                     List(InterfaceNavigation.sections(for: mode), selection: $selection) { item in
                         Text(item.title).tag(item)
-                    }.navigationSplitViewColumnWidth(min: 150, ideal: 180)
+                    }.accessibilityLabel("Sections").navigationSplitViewColumnWidth(min: 150, ideal: 180)
                 } detail: {
                     ZStack {
                         if selection != .settings {
@@ -675,6 +701,19 @@ struct MainView: View {
         }
         .onChange(of: modeValue) {
             selection = InterfaceNavigation.landing(selection, in: mode)
+        }
+        .onChange(of: model.navigationRequest) {
+            guard let requested = model.navigationRequest else { return }
+            let (nextMode, section) = InterfaceNavigation.navigate(to: requested, in: mode)
+            modeValue = nextMode.rawValue
+            selection = section
+            model.navigationRequest = nil
+        }
+        .onChange(of: model.modeRequest) {
+            guard let requested = model.modeRequest else { return }
+            selection = InterfaceNavigation.landing(selection, in: requested)
+            modeValue = requested.rawValue
+            model.modeRequest = nil
         }
         .alert("Simple and Advanced", isPresented: $showExplanation) {
             Button("Got it") { explanationSeen = true }
@@ -755,7 +794,10 @@ struct DashboardView: View {
                         Text("Last successful Shortcut: \(dateText(model.history?.lastShortcut))")
                         Text("Last heartbeat: \(dateText(status.updatedAt))")
                     }
-                } else { Text(mode == .simple ? "Needs attention" : "Status unavailable").font(.title2).foregroundStyle(.secondary) }
+                } else {
+                    Text(model.refreshedAt == nil ? "Checking monitoring…" : (mode == .simple ? "Needs attention" : "Status unavailable"))
+                        .font(.title2).foregroundStyle(.secondary)
+                }
                 if let error = model.historyError { Text(error).foregroundStyle(.red) }
                 Text("A healthy monitor cannot prove notification delivery or sign-in.").font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -786,6 +828,7 @@ struct HistoryView: View {
                 if history.contactLabelsUnavailable { Text("Local contact labels could not be read.").foregroundStyle(.orange) }
                 List {
                     Section("Events (up to 500)") {
+                        if history.events.isEmpty { Text("No matching activity recorded.").foregroundStyle(.secondary) }
                         ForEach(history.events) { row in
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("\(row.type.label) • \(row.isTarget ? (row.contactLabel ?? "Target") : "Other or unconfirmed")").bold()
@@ -796,12 +839,15 @@ struct HistoryView: View {
                     }
                     if model.showHealth {
                         Section("Health (latest 100)") {
+                            if history.health.isEmpty { Text("No health records yet.").foregroundStyle(.secondary) }
                             ForEach(history.health) { row in
                                 Text("\(dateText(row.observedAt)) • \(row.label)\(row.gapDuration.map { " • \(durationText($0))" } ?? "")")
                             }
                         }
                     }
                 }
+            } else if model.historyError == nil {
+                ProgressView("Loading history…")
             }
         }
     }
@@ -823,7 +869,7 @@ struct DiagnosticsView: View {
                 Text("Chrome agent: \(agentText(model.status?.agents.chrome))")
                 Text("Watcher agent: \(agentText(model.status?.agents.watcher))")
                 Text("Monitor state schema: \(model.status?.updatedAt == nil ? "Unknown" : "1")")
-                Text("App: Stage 3 • macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
+                Text("macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
                 if let checkout = model.checkout, LaunchctlClient(checkout: checkout).isManaged {
                     Text(runtimeStatus(checkout))
                 }

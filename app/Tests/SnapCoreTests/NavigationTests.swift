@@ -32,4 +32,15 @@ final class NavigationTests: XCTestCase {
             XCTAssertTrue(InterfaceNavigation.sections(for: mode).contains(section))
         }
     }
+
+    func testKeyboardNavigationPreservesModeUnlessDestinationRequiresAdvanced() {
+        for section in AppSection.allCases {
+            let (mode, destination) = InterfaceNavigation.navigate(to: section, in: .simple)
+            XCTAssertEqual(destination, section)
+            XCTAssertEqual(mode, InterfaceNavigation.sections(for: .simple).contains(section) ? .simple : .advanced)
+            let (advanced, advancedDestination) = InterfaceNavigation.navigate(to: section, in: .advanced)
+            XCTAssertEqual(advanced, .advanced)
+            XCTAssertEqual(advancedDestination, section)
+        }
+    }
 }

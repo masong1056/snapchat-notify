@@ -42,4 +42,7 @@ public struct InterfaceNavigation {
     public static func attention(_ destination: AttentionDestination) -> (InterfaceMode, AppSection) {
         (.advanced, destination.section)
     }
+    public static func navigate(to section: AppSection, in mode: InterfaceMode) -> (InterfaceMode, AppSection) {
+        (sections(for: mode).contains(section) ? mode : .advanced, section)
+    }
 }

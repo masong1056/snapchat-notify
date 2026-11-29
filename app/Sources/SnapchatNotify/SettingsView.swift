@@ -112,6 +112,7 @@ struct SettingsView: View {
                     }
                 }.disabled(model.busy || model.contactsLoading || model.migrationBlocked)
             } else {
+                if error == nil { Text("Settings are unavailable until a checkout is selected.").foregroundStyle(.secondary) }
                 Button("Reload settings") { load() }.disabled(model.busy)
             }
           }.frame(maxWidth: .infinity, alignment: .leading)

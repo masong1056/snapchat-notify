@@ -6,6 +6,7 @@
     <key>CFBundleIdentifier</key><string>com.snapchat-notify.app</string>
     <key>CFBundleName</key><string>Snapchat Notify</string>
     <key>CFBundleDisplayName</key><string>Snapchat Notify</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>1.0</string>
     <key>CFBundleVersion</key><string>1</string>
