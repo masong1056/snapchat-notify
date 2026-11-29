@@ -11,7 +11,7 @@ An experimental macOS 15+ interface for a locally running Snapchat Web notificat
 - [Detailed watcher and legacy extension reference](docs/REFERENCE.md)
 - [Changelog](CHANGELOG.md), [feasibility](docs/FEASIBILITY.md), and [original research](RESEARCH.md)
 
-To build the universal, ad-hoc-signed app with Xcode installed:
+To build the universal, ad-hoc-signed app, install Xcode 26 or later (needed to compile the supplied Icon Composer icon):
 
 ```sh
 sh app/build-app.sh
