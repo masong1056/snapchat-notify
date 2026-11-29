@@ -237,7 +237,7 @@ test("history and status CLI commands use existing JSONL without overwriting exp
   const dir = temporary(t);
   const helper = path.join(dir, "helper");
   fs.mkdirSync(path.join(helper, "data"), { recursive: true });
-  for (const file of ["cli.js", "lib.js", "cdp.js", "hook.js", "config.js", "history.js", "pipeline.js", "triggers.js", "agents.js", "lock.js", "monitor.js"]) {
+  for (const file of ["cli.js", "lib.js", "cdp.js", "hook.js", "config.js", "history.js", "pipeline.js", "triggers.js", "agents.js", "lock.js", "monitor.js", "status-json.js"]) {
     fs.copyFileSync(path.join(__dirname, "..", file), path.join(helper, file));
   }
   fs.writeFileSync(path.join(helper, "config.json"), JSON.stringify({ targetUuid: uuid }));
@@ -253,6 +253,10 @@ test("history and status CLI commands use existing JSONL without overwriting exp
   const status = JSON.parse(cli("status"));
   assert.equal(status.connection, "down");
   assert.equal(status.last_event.nonce, other.nonce);
+  const machine = cli("status", "--json");
+  assert.equal(JSON.parse(machine).schema_version, 1);
+  assert.equal(JSON.parse(machine).last_event.event_type, "chat");
+  for (const secret of [uuid, target.nonce, other.nonce]) assert.equal(machine.includes(secret), false);
   const exportFile = path.join(dir, "out.csv");
   cli("history", "export", "csv", exportFile);
   assert.match(fs.readFileSync(exportFile, "utf8"), /record_type,observed_at/);

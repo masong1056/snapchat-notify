@@ -173,6 +173,8 @@ node helper/cli.js history import
 
 `status` also includes the last connection health, event, and trigger in JSONL; its health state is not a guarantee of delivery. History exports refuse to overwrite existing files. `history import` reads the existing JSONL, applies current filters and retention, skips duplicate records, and never executes triggers. It does not assign a contact UUID to old records because their original configuration is unknown. An optional filename after `import` selects another JSONL file. SQLite, JSONL, trigger state, config and exports are private; exports are not automatically deleted.
 
+`node helper/cli.js status --json` emits a versioned, compact machine-readable object (`schema_version: 1`). It includes connection, reason, health and gap timestamps/durations, `signed_in: "unknown"`, lock presence, and sanitized last event/trigger summaries. Missing summaries are `null`; UUIDs, nonces, names, notification text, and discovery shapes are omitted. The original `status` output is unchanged.
+
 Only one watcher may run per checkout. A lock prevents multiple watcher processes from executing duplicate actions. A valid lock belonging to a dead PID is recovered automatically; PID reuse, a malformed lock, or a stale `watch.lock.reclaim` requires manual review. Inspect `helper/data/watch.lock`, check its PID with `ps -p PID -o pid=,command=` (replace `PID` with the number in the file), and confirm no watcher for this checkout is running. Only then remove the specific stale lock or reclaim file from `helper/data`. Never remove either if unsure.
 
 ### Safely try automation

@@ -12,6 +12,7 @@ const { Pipeline } = require("./pipeline");
 const { manageAgents } = require("./agents");
 const { acquireLock, alive } = require("./lock");
 const { GapMonitor, readState, statusFromState } = require("./monitor");
+const { machineStatus } = require("./status-json");
 
 const root = __dirname;
 const log = path.join(root, "data", "events.jsonl");
@@ -20,9 +21,9 @@ const database = path.join(root, "data", "history.sqlite");
 const stateFile = path.join(root, "data", "trigger-state.json");
 const lockFile = path.join(root, "data", "watch.lock");
 const monitorStateFile = path.join(root, "data", "monitor-state.json");
-const usage = "Usage: node helper/cli.js watch [--discovery] [--raw] | tail [--follow] | export <new-file> | purge-raw | status | history list [limit] | history export <json|csv> <new-file> | history import [jsonl-file] | install-agent | uninstall-agent | agent-status";
+const usage = "Usage: node helper/cli.js watch [--discovery] [--raw] | tail [--follow] | export <new-file> | purge-raw | status [--json] | history list [limit] | history export <json|csv> <new-file> | history import [jsonl-file] | install-agent | uninstall-agent | agent-status";
 
-async function showStatus() {
+async function showStatus(machine = false) {
   let running = false;
   try {
     const lock = JSON.parse(fs.readFileSync(lockFile, "utf8"));
@@ -50,7 +51,7 @@ async function showStatus() {
     if (error.code !== "ENOENT") throw error;
   }
   result.watcher_lock_present = fs.existsSync(lockFile);
-  console.log(JSON.stringify(result, null, 2));
+  console.log(machine ? JSON.stringify(machineStatus(result)) : JSON.stringify(result, null, 2));
 }
 
 function showTail(follow) {
@@ -132,8 +133,8 @@ async function main(args) {
       if (error.code === "ENOENT") console.log("No local raw notification log exists.");
       else throw error;
     }
-  } else if (command === "status" && rest.length === 0) {
-    await showStatus();
+  } else if (command === "status" && (rest.length === 0 || (rest.length === 1 && rest[0] === "--json"))) {
+    await showStatus(rest.length === 1);
   } else if (["install-agent", "uninstall-agent", "agent-status"].includes(command) && rest.length === 0) {
     if (command === "install-agent") loadConfig(path.join(root, "config.json"));
     const operation = { "install-agent": "install", "uninstall-agent": "uninstall", "agent-status": "status" }[command];
