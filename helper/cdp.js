@@ -204,6 +204,10 @@ class CdpWatcher {
           this.failure = new Error("Cannot write local notification log.");
           this.stop();
         }
+        if (result.record.is_target && !this.failure) {
+          try { this.observe(payload, true); }
+          catch { console.error("Contact discovery is unavailable; no contact was recorded."); }
+        }
       }
     }
   }

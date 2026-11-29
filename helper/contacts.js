@@ -195,12 +195,13 @@ class Contacts {
   }
 }
 
-function observeNotification(payload, target, contactsFile, discoveryFile, retentionDays, now = Date.now()) {
+function observeNotification(payload, target, contactsFile, discoveryFile, retentionDays, now = Date.now(), isTarget = false) {
   if (!discoveryState(discoveryFile, now)) return false;
   try {
     if (!Array.isArray(payload.tagUuids) || payload.tagUuids.length !== 1 ||
-        typeof payload.tagUuids[0] !== "string" || !UUID.test(payload.tagUuids[0]) ||
-        payload.tagUuids[0].toLowerCase() === target) return true;
+        typeof payload.tagUuids[0] !== "string" || !UUID.test(payload.tagUuids[0])) return true;
+    const matchesTarget = typeof target === "string" && payload.tagUuids[0].toLowerCase() === target.toLowerCase();
+    if (isTarget !== matchesTarget) return true;
     let title;
     try { title = name(payload.title); } catch { return true; }
     const contacts = new Contacts(contactsFile, { busyTimeout: 100 });

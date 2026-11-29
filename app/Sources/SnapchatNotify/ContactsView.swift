@@ -25,7 +25,7 @@ struct ContactsView: View {
                 Text("Contacts").font(.largeTitle.bold())
                 Text("Names and conversation tags are stored locally only. A tag is not a verified contact ID; group conversations may be ambiguous. Message bodies are not added to contacts.")
                     .foregroundStyle(.secondary)
-                Text("Discovery is off by default. While enabled, non-target notification titles and tags are stored; non-target events and raw captures are not recorded. It expires automatically.")
+                Text("Discovery is off by default. While enabled, notification titles and tags can be stored, including the current target when its tag matches. Non-target events and raw captures are not recorded. It expires automatically.")
                     .foregroundStyle(.secondary)
                 if model.fixtureMode {
                     Text("Fixture mode: contact changes and discovery are disabled.").foregroundStyle(.secondary)

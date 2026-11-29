@@ -143,9 +143,10 @@ async function main(args) {
       monitor = new GapMonitor({ config: config.monitor, stateFile: monitorStateFile, record: (record) => pipeline.record(record) });
       console.log("Watching loopback Chrome; notification attempts and health are logged locally. Press Ctrl+C to stop.");
       const watcher = new CdpWatcher({ config, options, record: (record, raw = false) => pipeline.record(record, raw),
-        observe: (payload) => {
+        observe: (payload, isTarget = false) => {
           try {
-            return observeNotification(payload, config.targetUuid, contactsFile, discoveryFile, config.history.retentionDays);
+            return observeNotification(payload, config.targetUuid, contactsFile, discoveryFile, config.history.retentionDays,
+              Date.now(), isTarget);
           } catch {
             console.error("Contact discovery is unavailable; no contact was recorded.");
             return true;

@@ -6,6 +6,9 @@ const os = require("node:os");
 const path = require("node:path");
 const { Contacts, discoveryState, startDiscovery, stopDiscovery, observeNotification, targetKey } = require("../contacts");
 const { CdpWatcher } = require("../cdp");
+const { validateConfig } = require("../config");
+const { Pipeline } = require("../pipeline");
+const { History } = require("../history");
 
 const A = "11111111-1111-4111-8111-111111111111";
 const B = "22222222-2222-4222-8222-222222222222";
@@ -44,14 +47,17 @@ test("discovery records only a single tag-derived candidate and title while enab
   assert.equal(observeNotification({ ...payload, tagUuids: [B, C] }, A, file, state, 30, 1001), true);
   assert.equal(fs.existsSync(file), false);
   assert.equal(observeNotification(payload, A, file, state, 30, 1001), true);
-  assert.equal(observeNotification({ ...payload, tagUuids: [A] }, A, file, state, 30, 1002), true);
+  assert.equal(observeNotification({ ...payload, title: "Current", tagUuids: [A] }, A, file, state, 30, 1002, true), true);
+  assert.equal(observeNotification({ ...payload, title: "Wrong tag", tagUuids: [C] }, A, file, state, 30, 1003, true), true);
   assert.equal(observeNotification(payload, A, file, state, 30, 601000), false);
+  assert.equal(observeNotification({ ...payload, tagUuids: [A] }, A, file, state, 30, 601000, true), false);
   const contacts = new Contacts(file);
   const list = contacts.list(A, 1002);
   contacts.close();
-  assert.equal(list.length, 1);
-  assert.equal(list[0].displayName, "Friend");
-  assert.equal(list[0].count, 1);
+  assert.equal(list.length, 2);
+  assert.equal(list.find((item) => item.selected).displayName, "Current");
+  assert.equal(list.find((item) => !item.selected).displayName, "Friend");
+  assert.ok(list.every((item) => item.count === 1));
   assert.equal(fs.readFileSync(file).includes(Buffer.from("private-message-body")), false);
   assert.equal(JSON.stringify(list).includes(B), false);
 });
@@ -94,16 +100,74 @@ test("local contacts retain nicknames and selected tags, flag ambiguity, and sec
 });
 
 test("active discovery suppresses non-target event and raw output without changing target events", () => {
-  const events = [], observations = [];
+  const events = [], observations = [], order = [];
   const watcher = new CdpWatcher({ config: { targetUuid: A, targetName: "" }, options: { discovery: true, raw: true },
-    record: (event, raw) => events.push({ event, raw }), observe: (payload) => { observations.push(payload.title); return true; } });
+    record: (event, raw) => { events.push({ event, raw }); order.push(event.record_type); },
+    observe: (payload, isTarget) => { observations.push([payload.title, Boolean(isTarget)]); order.push("observe"); return true; } });
   watcher.sessions.set("s", { type: "page", contexts: new Map([[1, true]]) });
   const send = (payload) => watcher.handleMessage({ data: JSON.stringify({ method: "Runtime.bindingCalled", sessionId: "s",
     params: { name: "__snapNotifyBinding", executionContextId: 1, payload: JSON.stringify(payload) } }) });
   send({ hook: "page-notification", title: "Friend", body: "Sent you a chat", uuids: [A], tagUuids: [A] });
   send({ hook: "page-notification", title: "Other", body: "Sent you a chat", uuids: [B], tagUuids: [B] });
-  assert.deepEqual(observations, ["Other"]);
+  assert.deepEqual(observations, [["Friend", true], ["Other", false]]);
+  assert.deepEqual(order, ["event", "raw-notification", "observe", "observe"]);
   assert.deepEqual(events.map(({ event, raw }) => [event.record_type, raw]), [["event", undefined], ["raw-notification", true]]);
   assert.equal(events[0].event.event_type, "chat");
   assert.equal(JSON.stringify(events).includes("Other"), false);
+});
+
+test("target events survive discovery failures", () => {
+  const events = [];
+  const watcher = new CdpWatcher({ config: { targetUuid: A, targetName: "" }, options: { discovery: false, raw: false },
+    record: (event) => events.push(event), observe: () => { throw new Error("private name"); } });
+  watcher.sessions.set("s", { type: "page", contexts: new Map([[1, true]]) });
+  watcher.handleMessage({ data: JSON.stringify({ method: "Runtime.bindingCalled", sessionId: "s",
+    params: { name: "__snapNotifyBinding", executionContextId: 1, payload: JSON.stringify(
+      { hook: "page-notification", title: "Friend", body: "Sent you a chat", uuids: [A], tagUuids: [A] }) } }) });
+  assert.equal(events.length, 1);
+  assert.equal(events[0].is_target, true);
+  assert.equal(watcher.failure, undefined);
+});
+
+test("target discovery runs after the action, without storing non-target history or message bodies", async (t) => {
+  const dir = fixture(t);
+  const state = path.join(dir, "discovery.json");
+  const contactsFile = path.join(dir, "contacts.sqlite");
+  const database = path.join(dir, "history.sqlite");
+  const config = validateConfig({ targetUuid: A, confirmedTargetUuid: A,
+    trigger: { enabled: true, dryRun: false, script: "/tmp/example.sh", cooldownSeconds: 0 } });
+  const order = [], callbacks = [];
+  const pipeline = new Pipeline({ config, log: path.join(dir, "events.jsonl"), rawLog: path.join(dir, "raw.jsonl"),
+    database, stateFile: path.join(dir, "triggers.json"), execute: (file, args, options, done) => {
+      order.push("action");
+      callbacks.push(done);
+      return { stdin: null };
+    } });
+  const watcher = new CdpWatcher({ config, options: { discovery: false, raw: false },
+    record: (record, raw) => pipeline.record(record, raw),
+    observe: (payload, isTarget = false) => {
+      order.push("observe");
+      return observeNotification(payload, A, contactsFile, state, 30, Date.now(), isTarget);
+    } });
+  watcher.sessions.set("s", { type: "page", contexts: new Map([[1, true]]) });
+  const send = (id, title) => watcher.handleMessage({ data: JSON.stringify({ method: "Runtime.bindingCalled", sessionId: "s",
+    params: { name: "__snapNotifyBinding", executionContextId: 1, payload: JSON.stringify(
+      { hook: "page-notification", title, body: "Sent you a chat", uuids: [id], tagUuids: [id] }) } }) });
+  startDiscovery(state, 600000);
+  send(A, "Current");
+  send(B, "Other");
+  assert.deepEqual(order, ["action", "observe", "observe"]);
+  callbacks[0](null);
+  await pipeline.close();
+  const contacts = new Contacts(contactsFile);
+  assert.equal(contacts.list(A).find((item) => item.selected).displayName, "Current");
+  contacts.close();
+  const history = new History(database, 30);
+  const events = history.list(-1).filter((record) => record.record_type === "event");
+  history.close();
+  assert.equal(events.length, 1);
+  assert.equal(events[0].is_target, true);
+  for (const file of [contactsFile, database, path.join(dir, "events.jsonl")]) {
+    assert.equal(fs.readFileSync(file).includes(Buffer.from("Sent you a chat")), false);
+  }
 });
