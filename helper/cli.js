@@ -3,12 +3,14 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { constants } = require("node:fs");
-const crypto = require("node:crypto");
+const os = require("node:os");
 const readline = require("node:readline");
 const { loadConfig } = require("./lib");
 const { CdpWatcher } = require("./cdp");
 const { History, importJsonl, toCsv } = require("./history");
 const { Pipeline } = require("./pipeline");
+const { manageAgents } = require("./agents");
+const { acquireLock } = require("./lock");
 
 const root = __dirname;
 const log = path.join(root, "data", "events.jsonl");
@@ -16,28 +18,7 @@ const rawLog = path.join(root, "data", "raw.jsonl");
 const database = path.join(root, "data", "history.sqlite");
 const stateFile = path.join(root, "data", "trigger-state.json");
 const lockFile = path.join(root, "data", "watch.lock");
-const usage = "Usage: node helper/cli.js watch [--discovery] [--raw] | tail [--follow] | export <new-file> | purge-raw | status | history list [limit] | history export <json|csv> <new-file> | history import [jsonl-file]";
-
-function acquireLock() {
-  fs.mkdirSync(path.dirname(lockFile), { recursive: true, mode: 0o700 });
-  let fd;
-  try { fd = fs.openSync(lockFile, "wx", 0o600); } catch (error) {
-    if (error.code === "EEXIST") throw new Error("A watcher lock exists. Stop the other watcher or follow the README's stale-lock instructions.");
-    throw error;
-  }
-  const token = crypto.randomUUID();
-  try { fs.writeFileSync(fd, JSON.stringify({ pid: process.pid, token })); } catch (error) {
-    fs.closeSync(fd);
-    fs.unlinkSync(lockFile);
-    throw error;
-  }
-  fs.closeSync(fd);
-  return () => {
-    const contents = JSON.parse(fs.readFileSync(lockFile, "utf8"));
-    if (contents.token !== token) throw new Error("Watcher lock changed unexpectedly; not removing it.");
-    fs.unlinkSync(lockFile);
-  };
-}
+const usage = "Usage: node helper/cli.js watch [--discovery] [--raw] | tail [--follow] | export <new-file> | purge-raw | status | history list [limit] | history export <json|csv> <new-file> | history import [jsonl-file] | install-agent | uninstall-agent | agent-status";
 
 async function showStatus() {
   const result = { connection: "unknown", last_connection_health: null, last_event: null, last_trigger: null };
@@ -100,7 +81,7 @@ async function main(args) {
     const config = loadConfig(path.join(root, "config.json"));
     const options = { discovery: rest.includes("--discovery"), raw: rest.includes("--raw") };
     if (options.raw) console.error("WARNING: raw notification titles and bodies will be stored locally in helper/data/raw.jsonl.");
-    const release = acquireLock();
+    const release = acquireLock(lockFile);
     let pipeline;
     try {
       pipeline = new Pipeline({ config, log, rawLog, database, stateFile });
@@ -129,6 +110,10 @@ async function main(args) {
     }
   } else if (command === "status" && rest.length === 0) {
     await showStatus();
+  } else if (["install-agent", "uninstall-agent", "agent-status"].includes(command) && rest.length === 0) {
+    if (command === "install-agent") loadConfig(path.join(root, "config.json"));
+    const operation = { "install-agent": "install", "uninstall-agent": "uninstall", "agent-status": "status" }[command];
+    manageAgents(operation, { home: os.homedir(), repo: path.dirname(root), node: process.execPath, uid: process.getuid() });
   } else if (command === "history") {
     const [action, ...args] = rest;
     const config = loadConfig(path.join(root, "config.json"));
