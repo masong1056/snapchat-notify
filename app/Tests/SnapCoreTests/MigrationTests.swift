@@ -247,6 +247,20 @@ final class MigrationTests: XCTestCase {
         XCTAssertEqual(try migration.journal()?.state, "rolled_back")
         XCTAssertEqual(f.runner.loaded.count, 2)
     }
+    func testHistoryBackupFailureReportsStepAndRollsBack() throws {
+        let f = try fixture()
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(f.source.appendingPathComponent("helper/data/history.sqlite").path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "DROP TABLE triggers", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(db), SQLITE_OK)
+        let migration = service(f)
+        XCTAssertThrowsError(try migration.migrate(source: f.source, bundled: f.bundle)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("source-count-triggers-prepare (SQLite code 1)"))
+            XCTAssertFalse(error.localizedDescription.contains(f.source.path))
+        }
+        XCTAssertEqual(try migration.journal()?.state, "rolled_back")
+        XCTAssertEqual(f.runner.loaded.count, 2)
+    }
     func testModifiedRuntimeManifestDoesNotAuthorizeChangedRuntime() throws {
         let f = try fixture()
         let migration = service(f)

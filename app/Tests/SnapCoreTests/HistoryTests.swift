@@ -54,4 +54,41 @@ final class HistoryTests: XCTestCase {
         XCTAssertThrowsError(try HistoryReader().read(database: file))
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
     }
+
+    func testHistoryBackupHandlesClosedWALAndNonDefaultPageSize() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("snap-closed-wal-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("history.sqlite")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(source.path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, """
+            PRAGMA page_size=8192; PRAGMA journal_mode=WAL;
+            CREATE TABLE events(x); CREATE TABLE health(x); CREATE TABLE triggers(x);
+            INSERT INTO events VALUES(1);
+            """, nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(db), SQLITE_OK)
+        try HistoryBackup().copy(from: source, to: root.appendingPathComponent("backup.sqlite"))
+    }
+
+    func testHistoryBackupReportsSanitizedFailureStepAndCode() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("snap-backup-errors-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("private-name.sqlite")
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(source.path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "CREATE TABLE unrelated(secret TEXT);", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_close(db), SQLITE_OK)
+        let destination = root.appendingPathComponent("copy.sqlite")
+        XCTAssertThrowsError(try HistoryBackup().copy(from: source, to: destination)) { error in
+            XCTAssertEqual(error.localizedDescription, "History backup failed at source-count-events-prepare (SQLite code 1).")
+            XCTAssertFalse(error.localizedDescription.contains("private-name"))
+            XCTAssertFalse(error.localizedDescription.contains("secret"))
+        }
+        XCTAssertThrowsError(try HistoryBackup().copy(from: source, to: destination)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("destination-create"))
+            XCTAssertFalse(error.localizedDescription.contains("private-name"))
+        }
+    }
 }
