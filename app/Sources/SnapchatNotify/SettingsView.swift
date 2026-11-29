@@ -115,15 +115,35 @@ struct SettingsView: View {
                             set: { handle in
                                 draft?.targetHandle = handle.isEmpty ? nil : handle
                                 draft?.targetLabel = model.contacts?.contacts.first(where: { $0.handle == handle })?.displayName
+                                if !handle.isEmpty { draft?.newTarget = nil }
                             })) {
                             Text("Keep \(model.selectedContactName)").tag("")
                             ForEach((model.contacts?.contacts ?? []).filter { !$0.selected }) { contact in
                                 Text(contactDisplay(contact, among: model.contacts?.contacts ?? [])).tag(contact.handle)
                             }
                         }
-                        if draft?.targetHandle != nil {
+                        if mode == .advanced {
+                            TextField("Target UUID candidate", text: Binding(
+                                get: { draft?.newTarget ?? "" },
+                                set: { value in
+                                    draft?.newTarget = value.isEmpty ? nil : value
+                                    if !value.isEmpty {
+                                        draft?.targetHandle = nil
+                                        draft?.targetLabel = nil
+                                    }
+                                }))
+                            Text("Enter a UUID candidate to replace the current target. Confirm it belongs to the intended conversation before applying.")
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: max(0, geometry.size.width - 180), alignment: .leading)
+                        }
+                        if draft?.targetHandle != nil || draft?.newTarget != nil {
                             Text("A new target is staged.").foregroundStyle(.orange)
-                            Button("Discard target change") { draft?.targetHandle = nil; draft?.targetLabel = nil }
+                            Button("Discard target change") {
+                                draft?.targetHandle = nil
+                                draft?.targetLabel = nil
+                                draft?.newTarget = nil
+                            }
                         }
                         Text(mode == .simple ? "Add names or find people in People." :
                              "Nickname the current target or enable discovery in People to add names.")
@@ -166,6 +186,8 @@ struct SettingsView: View {
                             if change.field == "Target", let handle = draft.targetHandle,
                                let contact = model.contacts?.contacts.first(where: { $0.handle == handle }) {
                                 Text("\(model.selectedContactName) → \(contactDisplay(contact, among: model.contacts?.contacts ?? []))")
+                            } else if change.field == "Target", mode == .advanced, let target = draft.newTarget {
+                                Text("Current target → \(target)").textSelection(.enabled)
                             } else {
                                 Text("\(change.oldValue) → \(change.newValue)").textSelection(.enabled)
                             }

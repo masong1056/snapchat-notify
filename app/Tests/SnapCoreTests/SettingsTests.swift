@@ -73,6 +73,22 @@ final class SettingsTests: XCTestCase {
         XCTAssertThrowsError(try document.reviewChanges(draft))
     }
 
+    func testManualTargetRequiresValidUUIDAndIsHiddenInReview() throws {
+        let (_, store) = try fixture()
+        try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111"}"#.utf8).write(to: store.config)
+        let document = try store.load()
+        var draft = document.initial
+        draft.newTarget = "not-a-uuid"
+        XCTAssertThrowsError(try document.reviewChanges(draft))
+        draft.newTarget = "ABCDEF12-3456-7890-ABCD-EF1234567890"
+        let changes = try document.reviewChanges(draft)
+        XCTAssertEqual(changes.map(\.field), ["Target"])
+        XCTAssertFalse(String(describing: changes).contains("ABCDEF12"))
+        let output = try XCTUnwrap(JSONSerialization.jsonObject(with: document.encoded(draft)) as? [String: Any])
+        XCTAssertEqual(output["targetUuid"] as? String, "abcdef12-3456-7890-abcd-ef1234567890")
+        XCTAssertEqual(output["confirmedTargetUuid"] as? String, output["targetUuid"] as? String)
+    }
+
     func testUnknownKeysAreNotDroppedButBackendRejectsSave() throws {
         let (_, store) = try fixture()
         let doc = try store.load()
