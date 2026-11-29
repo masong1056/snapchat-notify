@@ -1,0 +1,45 @@
+import Foundation
+
+public enum InterfaceMode: String, CaseIterable {
+    case simple, advanced
+    public var title: String { rawValue.capitalized }
+}
+
+public enum AppSection: String, CaseIterable, Identifiable {
+    case dashboard, contacts, settings, history, diagnostics
+    public var id: String { rawValue }
+    public var title: String { rawValue.capitalized }
+}
+
+public enum AttentionDestination {
+    case monitoring, recovery, settings, contacts, history
+
+    public var section: AppSection {
+        switch self {
+        case .monitoring, .recovery: return .diagnostics
+        case .settings: return .settings
+        case .contacts: return .contacts
+        case .history: return .history
+        }
+    }
+}
+
+public struct InterfaceNavigation {
+    public static let preferenceKey = "interfaceMode"
+    public static let explanationKey = "interfaceModeExplanationSeen"
+    public static func mode(stored: String?) -> InterfaceMode {
+        stored.flatMap(InterfaceMode.init(rawValue:)) ?? .simple
+    }
+    public static func sections(for mode: InterfaceMode) -> [AppSection] {
+        switch mode {
+        case .simple: return [.dashboard, .contacts, .settings]
+        case .advanced: return AppSection.allCases
+        }
+    }
+    public static func landing(_ section: AppSection, in mode: InterfaceMode) -> AppSection {
+        sections(for: mode).contains(section) ? section : .dashboard
+    }
+    public static func attention(_ destination: AttentionDestination) -> (InterfaceMode, AppSection) {
+        (.advanced, destination.section)
+    }
+}

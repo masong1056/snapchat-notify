@@ -28,6 +28,12 @@ git pull --ff-only
 
 Run this in the existing Pro checkout. Open the app and choose that folder (the one containing `helper/cli.js`). Its menu-bar item opens the dashboard; quit the app without stopping the watcher.
 
+### Simple and Advanced views
+
+The app opens in **Simple** mode by default, including for existing installations. The always-visible interface switch selects **Advanced** for History, Diagnostics, migration and runtime update controls, discovery diagnostics, and detailed automation and alert settings. Simple shows the overall monitor state, target name, latest activity and Shortcut result, monitoring controls, contacts, and basic Shortcut and event settings. Contacts links to the existing name-based target picker. Discovery's active indicator and expiry remain visible in both modes.
+
+Warnings, failed operations and recovery remain visible in Simple; **Review in Advanced** opens the relevant screen. Pending recovery also retains its direct recovery button. Changing modes changes presentation only: it does not apply settings, restart monitoring or change discovery. Unapplied settings remain in the editor across mode and screen changes; review them before applying. If a screen is unavailable in the selected mode, the app returns to Dashboard. The preference is stored in app preferences on this Mac.
+
 Settings are read without changing the file. Choose a saved contact by name, then **Review changes** and **Apply**. The UUID candidate is hidden, not a verified contact ID. Apply resolves the selected handle, checks the name has not changed, and validates the candidate using the Node executable from the owned watcher agent and the backend's `config validate` command. The app preserves unedited configuration keys and values, but the backend rejects unsupported keys; if validation fails, nothing is saved. The app checks for external edits and refuses to overwrite a changed file; reload and review again. It writes the config atomically, keeps one private backup in `helper/data/config.json.bak`, then restarts only the watcher. If the watcher does not produce a new heartbeat with a live new PID within 45 seconds, it restores the prior config and retries; a concurrent edit or a second failure is reported rather than silently overwritten. The backup contains your private configuration. As with other non-cooperating file editors, a tiny race remains between the final change check and atomic rename.
 
 If Apply fails, Settings and Diagnostics offer **Copy diagnostic details**. The report includes the failure category, agent and resolved Node paths, path-match result, exit code and output summaries; raw command output and configuration values are withheld. Review paths before sharing. An unsupported-validation error means the adopted checkout needs the update above.
@@ -73,10 +79,6 @@ The app copies and verifies the new runtime, privately backs up the old runtime,
 For manual CLI use, an absolute `SNAP_HOME` relocates config to `$SNAP_HOME/config.json` and writable state to `$SNAP_HOME/data/`; without it, the legacy checkout layout is unchanged. `status --json` identifies the layout without exposing its path. Managed agents set `SNAP_HOME` themselves.
 
 For development-only simulated data, create a **new** absolute fixture directory using `node app/create-fixture.js /absolute/new/path healthy` (Node 22.13+), and launch the app with `--fixture /absolute/new/path`. Fixture mode labels itself as simulated and never probes real agents or Chrome. `degraded` and `down` fixtures can be generated instead of `healthy`; do not point fixture mode at real data. The fixture accepts `--fixture-state down` to simulate an unreachable debug endpoint.
-
-### Planned
-
-- A simpler default interface with an optional Advanced mode for history, diagnostics and detailed settings. This is not implemented yet.
 
 ## Quick start on the Pro
 

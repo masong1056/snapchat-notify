@@ -24,6 +24,7 @@ final class HistoryTests: XCTestCase {
         INSERT INTO triggers VALUES ('t1','started','2026-11-29T07:59:01.000Z','chat','n1','shortcut',NULL,NULL);
         INSERT INTO triggers VALUES ('t1','success','2026-11-29T07:59:02.000Z','chat','n1','shortcut',0,10);
         INSERT INTO triggers VALUES ('t2','dry_run','2026-11-29T08:00:01.000Z','snap','n2','script',NULL,NULL);
+        INSERT INTO triggers VALUES ('t3','failure','2026-11-29T08:01:00.000Z','chat','n1','shortcut',1,20);
         INSERT INTO health VALUES ('h1','2026-11-29T08:00:02.000Z','gap-recovered',NULL,'healthy','none',NULL,2500,NULL,NULL);
         """
         XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
@@ -33,6 +34,8 @@ final class HistoryTests: XCTestCase {
         XCTAssertTrue(result.events[1].automation.contains("Shortcut: Succeeded"))
         XCTAssertEqual(result.lastEvent?.type, .snap)
         XCTAssertEqual(result.lastShortcut, parseDate("2026-11-29T07:59:02.000Z"))
+        XCTAssertEqual(result.lastShortcutResult?.label, "Shortcut: Failed")
+        XCTAssertEqual(result.lastShortcutResult?.observedAt, parseDate("2026-11-29T08:01:00.000Z"))
         XCTAssertEqual(result.health.first?.gapDuration, 2.5)
         XCTAssertFalse(String(describing: result.events).contains("hidden"))
         let labels = root.appendingPathComponent("contacts.sqlite")

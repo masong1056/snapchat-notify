@@ -57,6 +57,7 @@ struct MenuMonitoringControls: View {
 
 struct SettingsView: View {
     @EnvironmentObject private var model: AppModel
+    let mode: InterfaceMode
     @State private var document: ConfigDocument?
     @State private var draft: SettingsDraft?
     @State private var error: String?
@@ -78,7 +79,7 @@ struct SettingsView: View {
             }
             if let document, draft != nil {
                 Form {
-                    SettingsFields(draft: Binding(get: { draft! }, set: { draft = $0 }))
+                    SettingsFields(draft: Binding(get: { draft! }, set: { draft = $0 }), mode: mode)
                     Section("Target") {
                         Text("Identified by a notification UUID candidate, not a verified contact ID. Group conversations may be ambiguous.")
                             .foregroundStyle(.secondary)
@@ -116,6 +117,7 @@ struct SettingsView: View {
           }.frame(maxWidth: .infinity, alignment: .leading)
         }
         .task(id: model.checkout) { load() }
+        .onChange(of: error) { model.settingsLocalError = error != nil }
         .sheet(isPresented: $showReview) {
             if let document, let draft {
                 VStack(alignment: .leading, spacing: 12) {
@@ -158,11 +160,17 @@ struct SettingsView: View {
 
 struct SettingsFields: View {
     @Binding var draft: SettingsDraft
+    let mode: InterfaceMode
     private let choices = [("chat", "Chat"), ("snap", "Snap"), ("calling", "Calling"), ("missed_call", "Missed call")]
     var body: some View {
         Section("Automation trigger") {
-            Toggle("Enabled", isOn: $draft.triggerEnabled)
-            Toggle("Dry run", isOn: $draft.triggerDryRun)
+            if mode == .advanced {
+                Toggle("Enabled", isOn: $draft.triggerEnabled)
+                Toggle("Dry run", isOn: $draft.triggerDryRun)
+            } else if !draft.triggerEnabled || draft.triggerDryRun || !draft.script.isEmpty {
+                Text("Automation is \(draft.triggerEnabled ? "enabled" : "disabled")\(draft.triggerDryRun ? " and in dry run" : "")\(draft.script.isEmpty ? "" : "; a script is configured"). Change these in Advanced.")
+                    .foregroundStyle(.orange)
+            }
             ForEach(choices, id: \.0) { type, label in
                 Toggle(label, isOn: Binding(get: { draft.eventTypes.contains(type) }, set: { enabled in
                     if enabled && !draft.eventTypes.contains(type) { draft.eventTypes.append(type) }
@@ -174,16 +182,20 @@ struct SettingsFields: View {
                     .foregroundStyle(.orange)
             }
             TextField("Shortcut name", text: $draft.shortcut)
-            TextField("Script path (absolute)", text: $draft.script)
-            TextField("Cooldown (seconds)", text: $draft.triggerCooldown)
-            TextField("Timeout (seconds)", text: $draft.triggerTimeout)
+            if mode == .advanced {
+                TextField("Script path (absolute)", text: $draft.script)
+                TextField("Cooldown (seconds)", text: $draft.triggerCooldown)
+                TextField("Timeout (seconds)", text: $draft.triggerTimeout)
+            }
         }
-        Section("Monitoring alerts") {
-            TextField("Gap threshold (seconds)", text: $draft.gap)
-            Toggle("Alerts enabled", isOn: $draft.alertsEnabled)
-            Toggle("Alerts dry run", isOn: $draft.alertsDryRun)
-            TextField("Alert cooldown (seconds)", text: $draft.alertsCooldown)
-            TextField("Alert timeout (seconds)", text: $draft.alertsTimeout)
+        if mode == .advanced {
+            Section("Monitoring alerts") {
+                TextField("Gap threshold (seconds)", text: $draft.gap)
+                Toggle("Alerts enabled", isOn: $draft.alertsEnabled)
+                Toggle("Alerts dry run", isOn: $draft.alertsDryRun)
+                TextField("Alert cooldown (seconds)", text: $draft.alertsCooldown)
+                TextField("Alert timeout (seconds)", text: $draft.alertsTimeout)
+            }
         }
     }
 }

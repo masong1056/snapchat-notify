@@ -37,7 +37,13 @@ public struct HistorySnapshot {
     public let health: [HealthRow]
     public let lastEvent: EventRow?
     public let lastShortcut: Date?
+    public let lastShortcutResult: ShortcutResult?
     public let contactLabelsUnavailable: Bool
+}
+
+public struct ShortcutResult {
+    public let observedAt: Date
+    public let label: String
 }
 
 public enum HistoryError: LocalizedError {
@@ -132,7 +138,8 @@ public struct HistoryReader {
         let events = try readEvents(db, filter: filter, newestFirst: newestFirst, limit: max(1, min(limit, 500)), label: label)
         let last = filter == nil && newestFirst ? events.first : try readEvents(db, filter: nil, newestFirst: true, limit: 1, label: label).first
         return HistorySnapshot(events: events, health: try readHealth(db), lastEvent: last,
-                               lastShortcut: try lastShortcut(db), contactLabelsUnavailable: labelsUnavailable)
+                               lastShortcut: try lastShortcut(db), lastShortcutResult: try latestShortcutResult(db),
+                               contactLabelsUnavailable: labelsUnavailable)
     }
 
     private func prepare(_ db: OpaquePointer?, _ sql: String) throws -> OpaquePointer? {
@@ -202,5 +209,17 @@ public struct HistoryReader {
         guard result == SQLITE_ROW else { throw HistoryError.query }
         guard let value = string(statement, 0), let date = parseDate(value) else { throw HistoryError.invalidRecord }
         return date
+    }
+
+    private func latestShortcutResult(_ db: OpaquePointer?) throws -> ShortcutResult? {
+        let statement = try prepare(db, "SELECT observed_at, status FROM triggers WHERE trigger_kind = 'shortcut' ORDER BY observed_at DESC, rowid DESC LIMIT 1")
+        defer { sqlite3_finalize(statement) }
+        let result = sqlite3_step(statement)
+        if result == SQLITE_DONE { return nil }
+        guard result == SQLITE_ROW else { throw HistoryError.query }
+        guard let value = string(statement, 0), let date = parseDate(value),
+              let status = string(statement, 1) else { throw HistoryError.invalidRecord }
+        let label = automationLabels("shortcut:\(status)").first ?? "Shortcut: Unknown"
+        return ShortcutResult(observedAt: date, label: label)
     }
 }

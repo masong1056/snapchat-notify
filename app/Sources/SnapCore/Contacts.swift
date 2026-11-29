@@ -83,6 +83,29 @@ public struct ContactsClient {
         let name: String?
     }
     private struct Reply: Decodable { let ok: Bool }
+    private struct DiscoveryReport: Codable {
+        enum TagCount: String, Codable { case zero, one, multiple, invalid }
+        enum Reason: String, Codable {
+            case recorded, invalid_tag, tag_conflicts_target, target_uuid_not_observed, invalid_title, storage_error
+        }
+        struct Event: Codable {
+            let discovery_active: Bool
+            let is_target: Bool
+            let tag_candidates: TagCount
+            let tag_matches_target: Bool
+            let uuid_matches_target: Bool
+            let reason: Reason
+        }
+        struct Counts: Codable {
+            let contacts: Int
+            let observations: Int
+            let current_target: Int
+        }
+        let discovery_active: Bool
+        let target: Event?
+        let non_target: Event?
+        let counts: Counts?
+    }
     private final class Output {
         let lock = NSLock()
         var data = Data()
@@ -167,6 +190,19 @@ public struct ContactsClient {
         let data = try call("state")
         guard let value = try? JSONDecoder().decode(DiscoveryStatus.self, from: data) else { throw ContactsError.invalid }
         return value
+    }
+    public func discoveryDiagnostic() throws -> String {
+        let data = try call("diagnostic")
+        guard let report = try? JSONDecoder().decode(DiscoveryReport.self, from: data),
+              report.target.map({ $0.discovery_active && $0.is_target }) ?? true,
+              report.non_target.map({ $0.discovery_active && !$0.is_target }) ?? true,
+              report.counts.map({ $0.contacts >= 0 && $0.observations >= 0 && (0...1).contains($0.current_target) }) ?? true else {
+            throw ContactsError.invalid
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        guard let output = String(data: try encoder.encode(report), encoding: .utf8) else { throw ContactsError.invalid }
+        return output
     }
     public func start(minutes: Int) throws {
         guard [10, 60, 1440].contains(minutes) else { throw ContactsError.invalid }

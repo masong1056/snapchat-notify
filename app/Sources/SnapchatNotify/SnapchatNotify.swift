@@ -14,8 +14,10 @@ final class AppModel: ObservableObject {
     @Published var refreshedAt: Date?
     @Published var busy = false
     @Published var operationMessage: String?
+    @Published var operationNeedsAttention = false
     @Published var installationMessage: String?
     @Published var settingsDiagnostic: String?
+    @Published var settingsLocalError = false
     @Published var migrationBlocked = false
     @Published var migrationMessage: String?
     @Published var migrationDiagnostic: String?
@@ -260,16 +262,17 @@ final class AppModel: ObservableObject {
         guard !fixtureMode else { operationMessage = "Controls are disabled in fixture mode."; return }
         busy = true
         operationMessage = nil
-        var result: String
+        operationNeedsAttention = false
+        var outcome: (String, Bool)
         if action == "open" {
-            result = await Task.detached(priority: .userInitiated) {
+            outcome = await Task.detached(priority: .userInitiated) {
                 do {
                     let browser = LoopbackBrowser(client: LaunchctlClient(checkout: checkout))
-                    return try await OpenWebController().open(using: browser)
-                } catch { return error.localizedDescription }
+                    return (try await OpenWebController().open(using: browser), false)
+                } catch { return (error.localizedDescription, true) }
             }.value
         } else {
-            result = await Task.detached(priority: .userInitiated) {
+            outcome = await Task.detached(priority: .userInitiated) {
                 do {
                     let previous = WatcherSnapshot(checkout: checkout)
                     let started = Date()
@@ -277,15 +280,15 @@ final class AppModel: ObservableObject {
                         try WatcherSnapshot.waitForRestart(checkout: checkout, previous: previous, started: started)
                     })
                     switch action {
-                    case "start": try controller.start(); return "Agents loaded. Check the dashboard for connection status."
-                    case "stop": try controller.stop(); return "Agents unloaded. Monitoring is off until started or next login."
-                    case "restart": try controller.restart(); return "Agents restarted; a new watcher heartbeat was observed. Check connection status."
-                    default: return "Unknown action."
+                    case "start": try controller.start(); return ("Agents loaded. Check the dashboard for connection status.", false)
+                    case "stop": try controller.stop(); return ("Agents unloaded. Monitoring is off until started or next login.", false)
+                    case "restart": try controller.restart(); return ("Agents restarted; a new watcher heartbeat was observed. Check connection status.", false)
+                    default: return ("Unknown action.", true)
                     }
-                } catch { return "\(error.localizedDescription) Check current agent status; an earlier step may have completed." }
+                } catch { return ("\(error.localizedDescription) Check current agent status; an earlier step may have completed.", true) }
             }.value
         }
-        if action == "restart" && result.hasPrefix("Agents restarted;") {
+        if action == "restart" && !outcome.1 {
             let recovered = await Task.detached(priority: .utility) {
                 let deadline = Date().addingTimeInterval(30)
                 repeat {
@@ -298,10 +301,11 @@ final class AppModel: ObservableObject {
                 } while Date() < deadline
                 return false
             }.value
-            result = recovered ? "Agents restarted; watcher heartbeat and monitor checks recovered. Delivery remains unverified." :
-                "Watcher restarted, but monitoring recovery was not verified within 30 seconds. Check the dashboard."
+            outcome = recovered ? ("Agents restarted; watcher heartbeat and monitor checks recovered. Delivery remains unverified.", false) :
+                ("Watcher restarted, but monitoring recovery was not verified within 30 seconds. Check the dashboard.", true)
         }
-        operationMessage = result
+        operationMessage = outcome.0
+        operationNeedsAttention = outcome.1
         busy = false
         await refresh()
     }
@@ -311,6 +315,7 @@ final class AppModel: ObservableObject {
         guard !fixtureMode else { operationMessage = "Saving is disabled in fixture mode."; return false }
         busy = true
         operationMessage = nil
+        operationNeedsAttention = false
         settingsDiagnostic = nil
         let (outcome, diagnostic): (Result<Void, Error>, String?) = await Task.detached(priority: .userInitiated) {
             var stage = "ownership"
@@ -382,7 +387,7 @@ final class AppModel: ObservableObject {
         await refresh()
         switch outcome {
         case .success: operationMessage = "Settings applied; watcher restarted with a new heartbeat."; return true
-        case .failure(let error): operationMessage = error.localizedDescription; return false
+        case .failure(let error): operationMessage = error.localizedDescription; operationNeedsAttention = true; return false
         }
     }
 
@@ -535,23 +540,55 @@ struct MenuContent: View {
 
 struct MainView: View {
     @EnvironmentObject private var model: AppModel
-    @State private var selection = SectionID.dashboard
+    @AppStorage(InterfaceNavigation.preferenceKey) private var modeValue = InterfaceMode.simple.rawValue
+    @AppStorage(InterfaceNavigation.explanationKey) private var explanationSeen = false
+    @State private var showExplanation = false
+    @State private var selection = AppSection.dashboard
+    private var mode: InterfaceMode { InterfaceNavigation.mode(stored: modeValue) }
+
+    private func showAdvanced(_ destination: AttentionDestination) {
+        let (nextMode, section) = InterfaceNavigation.attention(destination)
+        modeValue = nextMode.rawValue
+        selection = section
+    }
+
+    private func attention(_ message: String, destination: AttentionDestination) -> some View {
+        HStack {
+            Text(message).frame(maxWidth: .infinity, alignment: .leading)
+            Button("Review in Advanced") { showAdvanced(destination) }
+        }.padding(8).background(.orange.opacity(0.25))
+    }
+
     var body: some View {
         VStack(spacing: 0) {
+            HStack {
+                Text("Interface").foregroundStyle(.secondary)
+                Spacer()
+                Picker("Interface mode", selection: Binding(
+                    get: { mode },
+                    set: { next in
+                        selection = InterfaceNavigation.landing(selection, in: next)
+                        modeValue = next.rawValue
+                    })) {
+                    ForEach(InterfaceMode.allCases, id: \.self) { item in
+                        Text(item.title).tag(item)
+                    }
+                }.pickerStyle(.segmented).frame(width: 210)
+                    .accessibilityLabel("Interface mode")
+            }.padding(.horizontal, 12).padding(.vertical, 8)
             if model.fixtureMode {
                 Text("FIXTURE MODE — simulated probes; not live monitoring")
                     .frame(maxWidth: .infinity).padding(6).background(.orange.opacity(0.25))
             }
             if model.discoveryActive {
-                Text("Contact discovery is active — titles and UUID candidates may be stored locally.")
+                Text("Contact discovery is active until \(dateText(model.discoveryStatus?.expires.map { Date(timeIntervalSince1970: $0 / 1000) })) — titles and UUID candidates may be stored locally.")
                     .frame(maxWidth: .infinity).padding(6).background(.yellow.opacity(0.25))
             } else if model.discoveryUnavailable {
-                Text("Discovery status is unavailable; discovery may still be active.")
-                    .frame(maxWidth: .infinity).padding(6).background(.orange.opacity(0.25))
+                attention("Discovery status is unavailable; discovery may still be active.", destination: .contacts)
             }
             if let message = model.migrationMessage {
                 HStack {
-                    Text(message)
+                    Text(message).frame(maxWidth: .infinity, alignment: .leading)
                     if model.migrationBlocked {
                         if model.runtimeRecovery {
                             Button("Recover runtime update") { Task { await model.runRuntimeUpdate(recover: true) } }
@@ -561,9 +598,41 @@ struct MainView: View {
                                 .disabled(model.busy || model.contactsLoading || model.fixtureMode)
                         }
                     }
+                    if model.migrationBlocked || model.migrationDiagnostic != nil || model.runtimeDiagnostic != nil {
+                        Button("Review in Advanced") { showAdvanced(.recovery) }
+                    }
                 }.frame(maxWidth: .infinity).padding(8).background(.orange.opacity(0.25))
             }
-            if model.checkout == nil {
+            if mode == .simple {
+                if let status = model.status, status.overall.level != .healthy {
+                    attention("Monitoring needs attention: \(status.overall.detail).", destination: .monitoring)
+                } else if model.checkout != nil && model.status == nil {
+                    attention("Monitoring status is unavailable.", destination: .monitoring)
+                }
+                if let message = model.installationMessage, !model.fixtureMode {
+                    attention(message, destination: .monitoring)
+                }
+                if model.operationNeedsAttention, let message = model.operationMessage {
+                    attention(message, destination: model.settingsDiagnostic == nil ? .monitoring : .settings)
+                } else if model.settingsDiagnostic != nil || model.settingsLocalError {
+                    attention("Settings need attention before they can be applied.", destination: .settings)
+                }
+                if model.historyError != nil {
+                    attention("Activity history is unavailable.", destination: .monitoring)
+                }
+                if let alert = model.history?.health.first(where: { $0.label.hasPrefix("Gap alert") }),
+                   ["Gap alert failed", "Gap alert timed out"].contains(alert.label) {
+                    attention("\(alert.label).", destination: .history)
+                }
+                if let shortcut = model.history?.lastShortcutResult,
+                   ["Shortcut: Failed", "Shortcut: Timed out", "Shortcut: State error"].contains(shortcut.label) {
+                    attention("\(shortcut.label).", destination: .history)
+                }
+                if model.contactsError != nil {
+                    attention("Contacts need attention.", destination: .contacts)
+                }
+            }
+            if model.checkout == nil && selection != .diagnostics {
                 VStack(spacing: 14) {
                     Image(systemName: "folder.badge.questionmark").font(.system(size: 40))
                     Text("Choose your existing checkout").font(.title2.bold())
@@ -573,34 +642,46 @@ struct MainView: View {
                 }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 NavigationSplitView {
-                    List(SectionID.allCases, selection: $selection) { item in
+                    List(InterfaceNavigation.sections(for: mode), selection: $selection) { item in
                         Text(item.title).tag(item)
                     }.navigationSplitViewColumnWidth(min: 150, ideal: 180)
                 } detail: {
-                    Group {
-                        switch selection {
-                        case .history: HistoryView()
-                        case .diagnostics: DiagnosticsView()
-                        case .settings: SettingsView()
-                        case .contacts: ContactsView()
-                        default: DashboardView()
+                    ZStack {
+                        if selection != .settings {
+                            Group {
+                                switch selection {
+                                case .history: HistoryView()
+                                case .diagnostics: DiagnosticsView()
+                                case .contacts: ContactsView(chooseTarget: { selection = .settings })
+                                default: DashboardView(mode: mode)
+                                }
+                            }
                         }
+                        SettingsView(mode: mode)
+                            .opacity(selection == .settings ? 1 : 0)
+                            .allowsHitTesting(selection == .settings)
+                            .accessibilityHidden(selection != .settings)
                     }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 }
             }
         }
         .onAppear {
+            if !explanationSeen { showExplanation = true }
             if model.fixtureMode,
                let name = ProcessInfo.processInfo.environment["SNAP_NOTIFY_FIXTURE_SECTION"],
-               let section = SectionID(rawValue: name) { selection = section }
+               let section = AppSection(rawValue: name) {
+                selection = InterfaceNavigation.landing(section, in: mode)
+            }
+        }
+        .onChange(of: modeValue) {
+            selection = InterfaceNavigation.landing(selection, in: mode)
+        }
+        .alert("Simple and Advanced", isPresented: $showExplanation) {
+            Button("Got it") { explanationSeen = true }
+        } message: {
+            Text("Simple keeps everyday controls together. Switch to Advanced above for history, diagnostics and detailed settings. Monitoring does not change.")
         }
     }
-}
-
-enum SectionID: String, CaseIterable, Identifiable {
-    case dashboard, history, contacts, diagnostics, settings
-    var id: String { rawValue }
-    var title: String { rawValue.capitalized }
 }
 
 private func dateText(_ date: Date?) -> String {
@@ -629,6 +710,19 @@ struct SignalRow: View {
 
 struct DashboardView: View {
     @EnvironmentObject private var model: AppModel
+    let mode: InterfaceMode
+    private func simpleStatus(_ status: Status) -> (String, String) {
+        switch status.overall.level {
+        case .healthy:
+            return ("Healthy", "Monitoring checks are healthy. Sign-in and notification delivery are not verified.")
+        case .degraded:
+            return ("Reconnecting or gap", "Monitoring may be interrupted. Activity can be missed.")
+        case .down where status.watcher.level != .down && status.gapDuration != nil:
+            return ("Reconnecting or gap", "Monitoring reports a gap. Activity can be missed.")
+        default:
+            return ("Needs attention", "Monitoring is stopped or cannot be verified. Review the warning above.")
+        }
+    }
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
@@ -638,21 +732,30 @@ struct DashboardView: View {
                 if let message = model.operationMessage { Text(message).foregroundStyle(.secondary) }
                 if let message = model.installationMessage { Text(message).foregroundStyle(.orange) }
                 if let status = model.status {
-                    SignalRow(title: "Overall monitoring", signal: status.overall)
-                    SignalRow(title: "Watcher", signal: status.watcher)
-                    SignalRow(title: "Chrome connection", signal: status.chrome)
-                    SignalRow(title: "Snapchat page", signal: status.page)
-                    SignalRow(title: "Automatic recovery", signal: status.recovery)
-                    Divider()
-                    Text("Signed in: Unknown   •   Event delivery: Unverified")
-                    Text("\(model.selectedContactName) configured: \(status.targetConfigured.map { $0 ? "Yes" : "No" } ?? "Unknown")")
-                    Text("Active gap: \(status.gapDuration == nil ? "None reported" : "\(durationText(status.gapDuration)) — \(status.gapReason)")")
-                    Text("Last healthy: \(dateText(status.lastHealthyAt))")
-                    Text("Last gap duration: \(durationText(status.lastGapDuration))")
-                    Text("Last event: \(model.history?.lastEvent.map { "\($0.type.label) — \(dateText($0.observedAt))" } ?? "Unknown")")
-                    Text("Last successful Shortcut: \(dateText(model.history?.lastShortcut))")
-                    Text("Last heartbeat: \(dateText(status.updatedAt))")
-                } else { Text("Status unavailable").foregroundStyle(.secondary) }
+                    if mode == .simple {
+                        let summary = simpleStatus(status)
+                        Text(summary.0).font(.largeTitle.bold())
+                        Text(summary.1).foregroundStyle(.secondary)
+                        Text("Target: \(model.selectedContactName)")
+                        Text("Last activity: \(model.history == nil ? "Unknown" : model.history?.lastEvent.map { "\($0.type.label) — \(dateText($0.observedAt))" } ?? "None recorded")")
+                        Text("Last Shortcut: \(model.history == nil ? "Unknown" : model.history?.lastShortcutResult.map { "\($0.label) — \(dateText($0.observedAt))" } ?? "None recorded")")
+                    } else {
+                        SignalRow(title: "Overall monitoring", signal: status.overall)
+                        SignalRow(title: "Watcher", signal: status.watcher)
+                        SignalRow(title: "Chrome connection", signal: status.chrome)
+                        SignalRow(title: "Snapchat page", signal: status.page)
+                        SignalRow(title: "Automatic recovery", signal: status.recovery)
+                        Divider()
+                        Text("Signed in: Unknown   •   Event delivery: Unverified")
+                        Text("\(model.selectedContactName) configured: \(status.targetConfigured.map { $0 ? "Yes" : "No" } ?? "Unknown")")
+                        Text("Active gap: \(status.gapDuration == nil ? "None reported" : "\(durationText(status.gapDuration)) — \(status.gapReason)")")
+                        Text("Last healthy: \(dateText(status.lastHealthyAt))")
+                        Text("Last gap duration: \(durationText(status.lastGapDuration))")
+                        Text("Last event: \(model.history?.lastEvent.map { "\($0.type.label) — \(dateText($0.observedAt))" } ?? "Unknown")")
+                        Text("Last successful Shortcut: \(dateText(model.history?.lastShortcut))")
+                        Text("Last heartbeat: \(dateText(status.updatedAt))")
+                    }
+                } else { Text(mode == .simple ? "Needs attention" : "Status unavailable").font(.title2).foregroundStyle(.secondary) }
                 if let error = model.historyError { Text(error).foregroundStyle(.red) }
                 Text("A healthy monitor cannot prove notification delivery or sign-in.").font(.caption).foregroundStyle(.secondary)
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -708,6 +811,9 @@ struct DiagnosticsView: View {
     @EnvironmentObject private var model: AppModel
     @State private var showMigration = false
     @State private var showRuntimeUpdate = false
+    @State private var discoveryDiagnostic: String?
+    @State private var discoveryDiagnosticError: String?
+    @State private var discoveryDiagnosticLoading = false
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
@@ -724,6 +830,15 @@ struct DiagnosticsView: View {
                 Text("Refreshed: \(dateText(model.refreshedAt))")
                 ForEach(model.status?.diagnostics ?? [], id: \.self) { Text($0).foregroundStyle(.orange) }
                 if let error = model.historyError { Text(error).foregroundStyle(.red) }
+                if model.migrationBlocked {
+                    if model.runtimeRecovery {
+                        Button("Recover runtime update") { Task { await model.runRuntimeUpdate(recover: true) } }
+                            .disabled(model.busy || model.contactsLoading || model.fixtureMode)
+                    } else {
+                        Button("Recover migration") { Task { await model.runMigration(recover: true) } }
+                            .disabled(model.busy || model.contactsLoading || model.fixtureMode)
+                    }
+                }
                 if let diagnostic = model.settingsDiagnostic {
                     Text(diagnostic).textSelection(.enabled)
                     Button("Copy diagnostic details") {
@@ -737,12 +852,35 @@ struct DiagnosticsView: View {
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(diagnostic, forType: .string)
                     }
-                    if let diagnostic = model.runtimeDiagnostic {
-                        Text(diagnostic).textSelection(.enabled)
-                        Button("Copy runtime update diagnostic") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(diagnostic, forType: .string)
+                }
+                if let diagnostic = model.runtimeDiagnostic {
+                    Text(diagnostic).textSelection(.enabled)
+                    Button("Copy runtime update diagnostic") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(diagnostic, forType: .string)
+                    }
+                }
+                Button("Read discovery diagnostic") {
+                    guard let checkout = model.checkout else { return }
+                    discoveryDiagnosticLoading = true
+                    discoveryDiagnosticError = nil
+                    Task {
+                        let result = await Task.detached(priority: .utility) {
+                            Result { try ContactsClient(checkout: checkout).discoveryDiagnostic() }
+                        }.value
+                        discoveryDiagnosticLoading = false
+                        switch result {
+                        case .success(let value): discoveryDiagnostic = value
+                        case .failure: discoveryDiagnostic = nil; discoveryDiagnosticError = "Discovery diagnostic unavailable."
                         }
+                    }
+                }.disabled(model.checkout == nil || model.fixtureMode || model.busy || model.migrationBlocked || discoveryDiagnosticLoading)
+                if let error = discoveryDiagnosticError { Text(error).foregroundStyle(.orange) }
+                if let diagnostic = discoveryDiagnostic {
+                    Text(diagnostic).textSelection(.enabled)
+                    Button("Copy discovery diagnostic") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(diagnostic, forType: .string)
                     }
                 }
                 if model.fixtureMode {

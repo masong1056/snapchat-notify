@@ -12,6 +12,7 @@ func contactDisplay(_ contact: Contact, among contacts: [Contact]) -> String {
 
 struct ContactsView: View {
     @EnvironmentObject private var model: AppModel
+    let chooseTarget: () -> Void
     @State private var duration = 10
     @State private var editorOpen = false
     @State private var editing: Contact?
@@ -45,6 +46,7 @@ struct ContactsView: View {
                 }.disabled(model.busy || model.contactsLoading || model.fixtureMode || model.migrationBlocked)
                 HStack {
                     Button("Nickname current target…") { editing = nil; input = ""; editorOpen = true }
+                    Button("Choose target…", action: chooseTarget)
                     Button("Forget all…") { forgetAll = true }
                         .disabled(model.contacts?.contacts.isEmpty != false)
                     Button("Refresh") { Task { await model.refreshContacts() } }
