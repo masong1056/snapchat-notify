@@ -116,12 +116,20 @@ class Triggers {
       SNAP_EVENT_TYPE: event.event_type, SNAP_OBSERVED_AT: event.observed_at,
       SNAP_IS_TARGET: "true", SNAP_NONCE: event.nonce
     };
+    let child;
     try {
-      this.execute(action.file, action.args, {
+      child = this.execute(action.file, action.args, {
         env, timeout: this.config.trigger.timeoutSeconds * 1000, killSignal: "SIGKILL", maxBuffer: 65536
       }, finish);
     } catch (error) {
       finish(error);
+      return;
+    }
+    if (child.stdin) {
+      child.stdin.on("error", (error) => {
+        if (error.code !== "EPIPE") console.error("Could not close trigger stdin.");
+      });
+      child.stdin.end();
     }
   }
 

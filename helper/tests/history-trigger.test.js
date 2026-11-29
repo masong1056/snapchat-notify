@@ -7,6 +7,7 @@ const os = require("node:os");
 const path = require("node:path");
 const crypto = require("node:crypto");
 const { execFileSync } = require("node:child_process");
+const { PassThrough } = require("node:stream");
 const { validateConfig, historyAccepts } = require("../config");
 const { History, sanitized, importJsonl, toCsv } = require("../history");
 const { Triggers } = require("../triggers");
@@ -134,7 +135,12 @@ test("real triggers use argv and restricted environment, refuse overlap and reco
     cooldownSeconds: 0, timeoutSeconds: 3
   } });
   const calls = [];
-  const execute = (file, args, options, callback) => { calls.push({ file, args, options }); callbacks.push(callback); };
+  const execute = (file, args, options, callback) => {
+    const stdin = new PassThrough();
+    calls.push({ file, args, options, stdin });
+    callbacks.push(callback);
+    return { stdin };
+  };
   const triggers = new Triggers(config, path.join(dir, "state.json"), (record) => output.push(record), execute);
   const first = event();
   triggers.handle(first);
@@ -147,6 +153,7 @@ test("real triggers use argv and restricted environment, refuse overlap and reco
   ].sort());
   assert.equal(calls[0].options.timeout, 3000);
   assert.equal(calls[0].options.killSignal, "SIGKILL");
+  assert.ok(calls.every((call) => call.stdin.writableEnded));
   assert.deepEqual(output.map((record) => record.status), ["started", "started", "skipped_overlap", "skipped_overlap"]);
   callbacks[0](null);
   callbacks[1]({ killed: true, signal: "SIGKILL" });
@@ -183,6 +190,7 @@ test("pipeline writes event before action and persists failed trigger outcome", 
       assert.deepEqual(before.map((record) => record.record_type), ["event", "trigger"]);
       assert.equal(before[1].status, "started");
       callback = done;
+      return { stdin: null };
     } });
   pipeline.record(event());
   callback({ code: 2 });
@@ -193,6 +201,18 @@ test("pipeline writes event before action and persists failed trigger outcome", 
   assert.equal(failure.exit_code, 2);
   assert.equal(failure.trigger_kind, "script");
   assert.equal(typeof failure.duration_ms, "number");
+});
+
+test("trigger closes stdin so a real EOF-waiting process can finish", async (t) => {
+  const dir = temporary(t);
+  const output = [];
+  const config = validateConfig({ targetUuid: uuid, confirmedTargetUuid: uuid,
+    trigger: { enabled: true, dryRun: false, script: "/bin/cat", timeoutSeconds: 1 } });
+  const triggers = new Triggers(config, path.join(dir, "state.json"), (record) => output.push(record));
+  triggers.handle(event());
+  await triggers.drain();
+  assert.deepEqual(output.map((record) => record.status), ["started", "success"]);
+  assert.equal(output[1].exit_code, 0);
 });
 
 test("history and status CLI commands use existing JSONL without overwriting exports", { skip: !sqlite }, (t) => {
