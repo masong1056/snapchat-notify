@@ -761,12 +761,14 @@ struct MainView: View {
                                 .tracking(1).foregroundStyle(Color(violetRGB: palette.secondary))
                         }.padding(.horizontal, 16).padding(.top, 18)
                         List(InterfaceNavigation.sections(for: mode), selection: $selection) { item in
-                            Label {
-                                Text(item.title)
-                            } icon: {
+                            HStack(spacing: 10) {
                                 Image(systemName: item.symbol)
+                                    .frame(width: 20)
                                     .foregroundStyle(Color(violetRGB: item == selection ? palette.accent : palette.text))
+                                    .accessibilityHidden(true)
+                                Text(item.title)
                             }
+                                .accessibilityElement(children: .combine)
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(Color(violetRGB: item == selection ? palette.accent : palette.text))
                                 .padding(.vertical, 5)
