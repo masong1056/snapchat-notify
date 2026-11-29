@@ -10,6 +10,7 @@ const { GapMonitor, readState, statusFromState } = require("../monitor");
 const { validateConfig } = require("../config");
 const { History } = require("../history");
 const { CdpWatcher, appPage } = require("../cdp");
+const { Pipeline } = require("../pipeline");
 
 const uuid = "08a90cb8-21a9-5c6a-ac01-951f7277f002";
 function fixture(t, options = {}) {
@@ -169,4 +170,49 @@ test("existing version-one history migrates without losing records", (t) => {
   t.after(() => history.close());
   assert.equal(history.db.prepare("PRAGMA user_version").get().user_version, 2);
   assert.equal(history.list().find((record) => record.id === "old").health, "cdp-connected");
+});
+
+test("mock CDP connection records gap recovery and shutdown through the real pipeline", async (t) => {
+  try { require("node:sqlite"); } catch { t.skip("node:sqlite unavailable"); return; }
+  const f = fixture(t);
+  const config = validateConfig({ targetUuid: uuid });
+  const db = path.join(f.dir, "history.sqlite");
+  const pipeline = new Pipeline({ config, log: path.join(f.dir, "events.jsonl"), rawLog: path.join(f.dir, "raw.jsonl"),
+    database: db, stateFile: path.join(f.dir, "trigger-state.json") });
+  const monitor = new GapMonitor({ config: config.monitor, stateFile: f.file,
+    record: (record) => pipeline.record(record) });
+  const info = { targetId: "page", type: "page", url: "https://www.snapchat.com/web" };
+  class Socket {
+    constructor() { this.listeners = {}; this.readyState = 0; setImmediate(() => { this.readyState = 1; this.emit("open", {}); }); }
+    addEventListener(name, callback) { (this.listeners[name] ||= []).push(callback); }
+    emit(name, event) { for (const callback of this.listeners[name] || []) callback(event); }
+    send(encoded) {
+      const { id, method } = JSON.parse(encoded);
+      let result = {};
+      if (method === "Target.getTargets") result = { targetInfos: [info] };
+      if (method === "Target.getTargetInfo") result = { targetInfo: info };
+      if (method === "Target.attachToTarget") result = { sessionId: "session" };
+      if (method === "Runtime.evaluate") result = { result: { value: ["page-show-notification"] } };
+      setImmediate(() => this.emit("message", { data: JSON.stringify({ id, result }) }));
+    }
+    close() { if (this.readyState !== 3) { this.readyState = 3; this.emit("close", {}); } }
+  }
+  let watcher;
+  watcher = new CdpWatcher({ config, options: {}, WebSocketImpl: Socket,
+    fetchImpl: async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/browser/mock" }) }),
+    onState: (healthy, reason) => monitor.update(healthy, reason),
+    record: (record) => {
+      pipeline.record(record);
+      if (record.health === "hook-installed") setImmediate(() => watcher.stop());
+    } });
+  await watcher.connect();
+  monitor.stop();
+  await monitor.drain();
+  await pipeline.close();
+  const history = new History(db, 30);
+  t.after(() => history.close());
+  const health = history.list().filter((record) => record.record_type === "health").map((record) => record.health);
+  for (const expected of ["watcher-started", "gap-started", "gap-recovered", "disconnected", "watcher-stopped"]) {
+    assert.ok(health.includes(expected), `missing ${expected}`);
+  }
 });
