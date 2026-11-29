@@ -52,6 +52,11 @@ function classify(body) {
 
 function matchTarget(payload, config) {
   const ids = Array.isArray(payload.uuids) ? payload.uuids.filter((id) => typeof id === "string" && UUID.test(id)).map((id) => id.toLowerCase()) : [];
+  if (Array.isArray(config.targets)) {
+    const matches = config.targets.filter((target) => ids.includes(target.uuid));
+    return matches.length === 1 && matches[0].enabled ? { is_target: true, identity_basis: "uuid-candidate" } :
+      { is_target: false, identity_basis: matches.length > 1 ? "unconfirmed" : ids.length ? "uuid-candidate" : "unconfirmed" };
+  }
   if (ids.length && config.targetUuid) return { is_target: ids.includes(config.targetUuid), identity_basis: "uuid-candidate" };
   if (config.targetName && typeof payload.title === "string" && payload.title.trim().toLowerCase() === config.targetName.toLowerCase()) {
     return { is_target: true, identity_basis: "display-name" };
@@ -74,9 +79,16 @@ function shape(payload) {
 
 function notificationRecords(payload, config, options, now = new Date().toISOString(), nonce = crypto.randomUUID()) {
   if (!payload || !["page-notification", "page-show-notification", "worker-show-notification"].includes(payload.hook)) return null;
+  const match = matchTarget(payload, config);
+  const target = Array.isArray(config.targets) && match.is_target
+    ? config.targets.find((candidate) => candidate.enabled && payload.uuids.some((id) => typeof id === "string" && id.toLowerCase() === candidate.uuid))
+    : undefined;
+  const ambiguous = Array.isArray(config.targets) && Array.isArray(payload.uuids) &&
+    config.targets.filter((candidate) =>
+      payload.uuids.some((id) => typeof id === "string" && id.toLowerCase() === candidate.uuid)).length > 1;
   const record = {
     record_type: "event", observed_at: now, event_type: classify(payload.body),
-    ...matchTarget(payload, config), source: "cdp-notification", confidence: "hook-observed",
+    ...match, source: "cdp-notification", confidence: "hook-observed",
     nonce, hook: payload.hook
   };
   if (options.discovery) record.shape = shape(payload);
@@ -85,7 +97,7 @@ function notificationRecords(payload, config, options, now = new Date().toISOStr
     title: typeof payload.title === "string" ? payload.title.slice(0, 512) : null,
     body: typeof payload.body === "string" ? payload.body.slice(0, 512) : null
   } : null;
-  return { record, raw };
+  return { record, raw, target, ambiguous };
 }
 
 function appendJsonl(filename, record) {

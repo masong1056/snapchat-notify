@@ -52,6 +52,81 @@ test("configuration is backward-compatible, quiet by default and rejects unsafe 
     { targetUuid: uuid, monitor: { alerts: { unknown: true } } },
     { targetUuid: uuid, typo: true }
   ]) assert.throws(() => validateConfig(input));
+  assert.throws(() => validateConfig({ targets: Array.from({ length: 11 }, (_, i) =>
+    ({ uuid: `11111111-1111-4111-8111-${String(i).padStart(12, "0")}` })) }));
+});
+
+test("multiple targets have independent persisted cooldowns without storing their identities", async (t) => {
+  const dir = temporary(t);
+  const other = "08a90cb8-21a9-5c6a-ac01-951f7277f003";
+  const config = validateConfig({ targets: [
+    { uuid, displayName: "Avery", confirmed: true, enabled: true },
+    { uuid: other, displayName: "Blair", confirmed: true, enabled: true }
+  ], trigger: { enabled: true, dryRun: true, shortcut: "Example", cooldownSeconds: 60 } });
+  const records = [];
+  const file = path.join(dir, "state.json");
+  const watcher = new Triggers(config, file, (item) => records.push(item));
+  const first = event();
+  watcher.handle(first, "Avery", config.targets[0]);
+  watcher.handle(event(), "Blair", config.targets[1]);
+  watcher.handle(event(), "Avery", config.targets[0]);
+  assert.deepEqual(records.map((item) => item.status), ["dry_run", "dry_run", "skipped_cooldown"]);
+  const restarted = new Triggers(config, file, (item) => records.push(item));
+  restarted.handle(event(), "Blair", config.targets[1]);
+  restarted.handle(first, "Avery", config.targets[0]);
+  assert.deepEqual(records.slice(-2).map((item) => item.status), ["skipped_cooldown", "skipped_duplicate"]);
+  const state = fs.readFileSync(file, "utf8");
+  for (const secret of [uuid, other, "Avery", "Blair"]) assert.equal(state.includes(secret), false);
+  assert.equal(JSON.stringify(records).includes("Avery"), false);
+  await watcher.drain();
+});
+
+test("migrating a legacy cooldown conservatively suppresses each target", (t) => {
+  const dir = temporary(t);
+  const file = path.join(dir, "state.json");
+  fs.writeFileSync(file, JSON.stringify({ nonces: [], lastByType: { chat: Date.now() } }));
+  const config = validateConfig({ targets: [
+    { uuid, confirmed: true }, { uuid: "08a90cb8-21a9-5c6a-ac01-951f7277f003", confirmed: true }
+  ], trigger: { enabled: true, shortcut: "Example", cooldownSeconds: 60 } });
+  const statuses = [];
+  const watcher = new Triggers(config, file, (item) => statuses.push(item.status));
+  for (const target of config.targets) watcher.handle(event(), undefined, target);
+  assert.deepEqual(statuses, ["skipped_cooldown", "skipped_cooldown"]);
+});
+
+test("unconfirmed or detached targets cannot run actions", (t) => {
+  const config = validateConfig({ targets: [{ uuid, confirmed: false }],
+    trigger: { enabled: true, shortcut: "Example" } });
+  const records = [];
+  const watcher = new Triggers(config, path.join(temporary(t), "state.json"), (item) => records.push(item));
+  watcher.handle(event(), "Avery", config.targets[0]);
+  watcher.handle(event(), "Avery", { ...config.targets[0], confirmed: true });
+  assert.deepEqual(records, []);
+});
+
+test("multiple targets send their own Shortcut inputs while scripts receive none", async (t) => {
+  const config = validateConfig({ targets: [
+    { uuid, confirmed: true }, { uuid: "08a90cb8-21a9-5c6a-ac01-951f7277f003", confirmed: true }
+  ], trigger: { enabled: true, dryRun: false, shortcut: "Example", script: "/tmp/example.sh",
+    shortcutInputFields: ["sender", "activity"], cooldownSeconds: 30 } });
+  const calls = [], callbacks = [], records = [];
+  const watcher = new Triggers(config, path.join(temporary(t), "state.json"), (record) => records.push(record),
+    (file, args, options, done) => {
+      const stdin = new PassThrough();
+      let input = "";
+      stdin.on("data", (chunk) => { input += chunk; });
+      calls.push({ file, input: () => input });
+      callbacks.push(done);
+      return { stdin };
+    });
+  watcher.handle(event({ event_type: "chat" }), "Avery", config.targets[0]);
+  watcher.handle(event({ event_type: "snap" }), "Blair", config.targets[1]);
+  assert.deepEqual(calls.map((call) => call.input() && JSON.parse(call.input())),
+    [{ sender: "Avery", activity: "Chat" }, "", { sender: "Blair", activity: "Snap" }, ""]);
+  callbacks.forEach((done) => done(null));
+  await watcher.drain();
+  assert.equal(JSON.stringify(records).includes("Avery"), false);
+  assert.equal(JSON.stringify(records).includes("Blair"), false);
 });
 
 test("selected Shortcut details are sent only on stdin and never stored with records", async (t) => {

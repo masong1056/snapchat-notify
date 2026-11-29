@@ -41,14 +41,33 @@ function text(value, label, max) {
 }
 
 function validateConfig(input) {
-  object(input, "root", ["targetUuid", "targetName", "confirmedTargetUuid", "history", "trigger", "monitor"]);
+  object(input, "root", ["targetUuid", "targetName", "confirmedTargetUuid", "targets", "history", "trigger", "monitor"]);
+  const multi = input.targets !== undefined;
+  if (multi && ["targetUuid", "targetName", "confirmedTargetUuid"].some((key) => Object.hasOwn(input, key))) {
+    throw new Error("Invalid targets configuration.");
+  }
   const targetUuid = text(input.targetUuid, "targetUuid", 36).toLowerCase();
   const targetName = text(input.targetName, "targetName", 256);
-  if ((targetUuid && !UUID.test(targetUuid)) || (!targetUuid && !targetName)) {
+  if ((targetUuid && !UUID.test(targetUuid)) || (!multi && !targetUuid && !targetName)) {
     throw new Error("Set a valid targetUuid or targetName in helper/config.json.");
   }
   const confirmedTargetUuid = text(input.confirmedTargetUuid, "confirmedTargetUuid", 36).toLowerCase();
   if (confirmedTargetUuid && !UUID.test(confirmedTargetUuid)) throw new Error("Invalid confirmedTargetUuid.");
+  let targets;
+  if (multi) {
+    if (!Array.isArray(input.targets) || input.targets.length > 10) throw new Error("Invalid targets configuration.");
+    targets = input.targets.map((entry) => {
+      object(entry, "target", ["uuid", "displayName", "confirmed", "enabled"]);
+      const uuid = text(entry.uuid, "target uuid", 36).toLowerCase();
+      const displayName = text(entry.displayName, "target displayName", 256);
+      if (!UUID.test(uuid)) throw new Error("Invalid targets configuration.");
+      return { uuid, displayName, confirmed: boolean(entry.confirmed, false, "target confirmed"),
+        enabled: boolean(entry.enabled, true, "target enabled") };
+    });
+    if (new Set(targets.map((target) => target.uuid)).size !== targets.length) {
+      throw new Error("Invalid targets configuration.");
+    }
+  }
   const h = object(input.history === undefined ? {} : input.history, "history", ["targetOnly", "eventTypes", "retentionDays", "jsonlAll"]);
   const t = object(input.trigger === undefined ? {} : input.trigger, "trigger", ["enabled", "dryRun", "eventTypes", "cooldownSeconds", "timeoutSeconds", "shortcut", "script", "shortcutInputFields"]);
   const m = object(input.monitor === undefined ? {} : input.monitor, "monitor", ["gapSeconds", "alerts"]);
@@ -85,10 +104,10 @@ function validateConfig(input) {
     }
   };
   if (trigger.script && !path.isAbsolute(trigger.script)) throw new Error("trigger.script must be an absolute path.");
-  if (trigger.enabled && (!targetUuid || confirmedTargetUuid !== targetUuid || (!trigger.shortcut && !trigger.script))) {
+  if (trigger.enabled && ((!multi && (!targetUuid || confirmedTargetUuid !== targetUuid)) || (!trigger.shortcut && !trigger.script))) {
     throw new Error("Enabling triggers requires matching targetUuid and confirmedTargetUuid, and a shortcut or script.");
   }
-  return { targetUuid, targetName, confirmedTargetUuid, history, trigger, monitor };
+  return { targetUuid, targetName, confirmedTargetUuid, ...(multi ? { targets } : {}), history, trigger, monitor };
 }
 
 function loadConfig(filename) {

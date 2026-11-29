@@ -173,6 +173,46 @@ test("target discovery runs after the action, without storing non-target history
   }
 });
 
+test("multiple watched targets retain separate identities through discovery and history", async (t) => {
+  const dir = fixture(t);
+  const state = path.join(dir, "discovery.json");
+  const contactsFile = path.join(dir, "contacts.sqlite");
+  const database = path.join(dir, "history.sqlite");
+  const config = validateConfig({ targets: [
+    { uuid: A, displayName: "Avery", confirmed: true },
+    { uuid: B, displayName: "Blair", confirmed: true }
+  ], trigger: { enabled: true, dryRun: true, shortcut: "Example", cooldownSeconds: 30 } });
+  const pipeline = new Pipeline({ config, log: path.join(dir, "events.jsonl"), rawLog: path.join(dir, "raw.jsonl"),
+    database, stateFile: path.join(dir, "triggers.json"), labelEvent: (record, target) => {
+      const contacts = new Contacts(contactsFile);
+      try { contacts.labelEvent(target.uuid, record); } finally { contacts.close(); }
+    } });
+  const watcher = new CdpWatcher({ config, options: { discovery: false, raw: false },
+    record: (record, raw, sender, target) => pipeline.record(record, raw, sender, target),
+    observe: (payload, isTarget, target) => observeNotification(payload, target?.uuid ?? [A, B], contactsFile,
+      state, 30, Date.now(), isTarget, null, [A, B]) });
+  watcher.sessions.set("s", { type: "page", contexts: new Map([[1, true]]) });
+  const send = (ids, title) => watcher.handleMessage({ data: JSON.stringify({ method: "Runtime.bindingCalled", sessionId: "s",
+    params: { name: "__snapNotifyBinding", executionContextId: 1, payload: JSON.stringify(
+      { hook: "page-notification", title, body: "Sent you a chat", uuids: ids, tagUuids: ids }) } }) });
+  startDiscovery(state, 600000);
+  send([A], "Avery");
+  send([B], "Blair");
+  send([A, B], "Ambiguous");
+  await pipeline.close();
+  const contacts = new Contacts(contactsFile);
+  assert.deepEqual(contacts.list([A, B]).map((item) => item.selected), [true, true]);
+  contacts.close();
+  const history = new History(database, 30);
+  const rows = history.list(-1);
+  history.close();
+  assert.deepEqual(new Set(rows.filter((item) => item.is_target).map((item) => item.contact_uuid)), new Set([A, B]));
+  assert.equal(rows.filter((item) => item.record_type === "trigger" && item.status === "dry_run").length, 2);
+  for (const secret of [A, B, "Avery", "Blair", "Ambiguous", "Sent you a chat"]) {
+    assert.equal(fs.readFileSync(path.join(dir, "events.jsonl"), "utf8").includes(secret), false);
+  }
+});
+
 test("discovery diagnostic exposes only validated booleans, reasons and read-only counts", (t) => {
   const home = fixture(t);
   const dir = path.join(home, "data");

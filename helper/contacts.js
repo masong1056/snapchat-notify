@@ -16,6 +16,10 @@ function targetKey(config) {
   return `name:${crypto.createHash("sha256").update(config.targetName.trim().toLowerCase()).digest("hex")}`;
 }
 
+function targetKeys(config) {
+  return Array.isArray(config.targets) ? config.targets.map((target) => target.uuid) : [targetKey(config)];
+}
+
 function name(value) {
   if (typeof value !== "string") throw new Error("Invalid contact name.");
   const result = value.trim().normalize("NFC");
@@ -145,8 +149,9 @@ class Contacts {
   }
   prune(target, now = Date.now(), historyRetentionDays = 30) {
     const cutoff = new Date(now - RETENTION).toISOString();
-    this.db.prepare(`DELETE FROM contacts WHERE pinned=0 AND nickname IS NULL AND candidate<>? AND last_seen<?`)
-      .run(typeof target === "string" ? target.toLowerCase() : "", cutoff);
+    const targets = (Array.isArray(target) ? target : [target]).filter((item) => typeof item === "string").map((item) => item.toLowerCase());
+    this.db.prepare(`DELETE FROM contacts WHERE pinned=0 AND nickname IS NULL AND candidate NOT IN (${targets.map(() => "?").join(",") || "NULL"}) AND last_seen<?`)
+      .run(...targets, cutoff);
     this.db.prepare("DELETE FROM event_labels WHERE observed_at<?")
       .run(new Date(now - historyRetentionDays * 86400000).toISOString());
   }
@@ -169,10 +174,11 @@ class Contacts {
   }
   list(target, now = Date.now(), historyRetentionDays = 30) {
     this.prune(target, now, historyRetentionDays);
-    const contacts = this.db.prepare(`SELECT handle,nickname,last_seen,seen_count,candidate=? AS selected,
+    const targets = (Array.isArray(target) ? target : [target]).map((item) => item.toLowerCase());
+    const contacts = this.db.prepare(`SELECT handle,nickname,last_seen,seen_count,candidate IN (${targets.map(() => "?").join(",") || "NULL"}) AS selected,
       (SELECT name FROM observations o WHERE o.handle=c.handle ORDER BY last_seen DESC, name LIMIT 1) AS observed_name,
       (SELECT count(*) FROM observations o WHERE o.handle=c.handle) AS observed_names
-      FROM contacts c ORDER BY COALESCE(nickname, observed_name, '') COLLATE NOCASE, last_seen DESC`).all(target.toLowerCase());
+      FROM contacts c ORDER BY COALESCE(nickname, observed_name, '') COLLATE NOCASE, last_seen DESC`).all(...targets);
     const names = new Map();
     const observed = this.db.prepare("SELECT handle,name FROM observations").all();
     const observationsByName = new Map();
@@ -229,21 +235,24 @@ function readDiscoveryDiagnostic(filename, state) {
 }
 
 function observeNotification(payload, target, contactsFile, discoveryFile, retentionDays, now = Date.now(), isTarget = false,
-                             diagnosticFile = null) {
+                             diagnosticFile = null, protectedTargets = target) {
   const state = discoveryState(discoveryFile, now);
   if (!state) return false;
+  const targets = (Array.isArray(target) ? target : [target]).filter((item) => typeof item === "string" && UUID.test(item))
+    .map((item) => item.toLowerCase());
   const tags = payload.tagUuids;
   const tagCount = !Array.isArray(tags) ? "invalid" : tags.length === 0 ? "zero" : tags.length === 1 ? "one" : "multiple";
   const tagMatches = tagCount === "one" && typeof tags[0] === "string" && UUID.test(tags[0]) &&
-    typeof target === "string" && tags[0].toLowerCase() === target.toLowerCase();
-  const uuidMatches = typeof target === "string" && UUID.test(target) && Array.isArray(payload.uuids) &&
-    payload.uuids.some((id) => typeof id === "string" && UUID.test(id) && id.toLowerCase() === target.toLowerCase());
+    targets.includes(tags[0].toLowerCase());
+  const matchedTargets = targets.filter((candidate) => Array.isArray(payload.uuids) &&
+    payload.uuids.some((id) => typeof id === "string" && UUID.test(id) && id.toLowerCase() === candidate));
+  const uuidMatches = matchedTargets.length === 1;
   let reason;
   try {
     let candidate;
     if (isTarget) {
       if (!uuidMatches) reason = "target_uuid_not_observed";
-      else candidate = target;
+      else candidate = matchedTargets[0];
     } else if (tagCount !== "one" || typeof tags[0] !== "string" || !UUID.test(tags[0])) {
       reason = "invalid_tag";
     } else if (tagMatches) {
@@ -254,7 +263,7 @@ function observeNotification(payload, target, contactsFile, discoveryFile, reten
       try { title = name(payload.title); } catch { reason = "invalid_title"; }
       if (!reason) {
         const contacts = new Contacts(contactsFile, { busyTimeout: 100 });
-        try { contacts.prune(target, now, retentionDays); contacts.observe(candidate, title, now); }
+        try { contacts.prune(protectedTargets, now, retentionDays); contacts.observe(candidate, title, now); }
         finally { contacts.close(); }
         reason = "recorded";
       }
@@ -275,4 +284,4 @@ function observeNotification(payload, target, contactsFile, discoveryFile, reten
   return true;
 }
 
-module.exports = { Contacts, discoveryState, startDiscovery, stopDiscovery, name, observeNotification, targetKey, readDiscoveryDiagnostic };
+module.exports = { Contacts, discoveryState, startDiscovery, stopDiscovery, name, observeNotification, targetKey, targetKeys, readDiscoveryDiagnostic };

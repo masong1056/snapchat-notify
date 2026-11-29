@@ -35,7 +35,7 @@ class Pipeline {
     }
   }
 
-  record(record, raw = false, sender) {
+  record(record, raw = false, sender, target) {
     if (raw) return appendJsonl(this.rawLog, record);
     const accepted = historyAccepts(record, this.config.history);
     if (record.record_type === "health" && !record.nonce) record = { ...record, nonce: crypto.randomUUID() };
@@ -45,7 +45,7 @@ class Pipeline {
     let labelTarget = false;
     if (this.history) {
       try {
-        const inserted = this.history.insert(record, this.config.targetUuid);
+        const inserted = this.history.insert(record, target?.uuid ?? this.config.targetUuid);
         labelTarget = Boolean(inserted && record.record_type === "event" && record.is_target);
       } catch {
         try { this.history.close(); } catch { console.error("Could not close SQLite history."); }
@@ -53,9 +53,9 @@ class Pipeline {
         this.failHistory();
       }
     }
-    if (record.record_type === "event") this.triggers.handle(record, sender);
+    if (record.record_type === "event") this.triggers.handle(record, sender, target);
     if (labelTarget) {
-      try { this.labelEvent(record); } catch { console.error("Could not save the local contact label."); }
+      try { this.labelEvent(record, target); } catch { console.error("Could not save the local contact label."); }
     }
   }
 

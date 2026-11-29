@@ -26,6 +26,22 @@ test("matches UUID candidates before display name without persisting either", ()
   assert.equal(lib.matchTarget({ title: "Another" }, config).is_target, false);
 });
 
+test("matches exactly one enabled target and rejects ambiguous candidate sets", () => {
+  const config = require("../config").validateConfig({ targets: [
+    { uuid, confirmed: true }, { uuid: other, confirmed: true }
+  ] });
+  const record = (ids) => lib.notificationRecords({ hook: "page-notification", uuids: ids, body: "sent you a chat" }, config, {});
+  assert.equal(record([uuid]).target.uuid, uuid);
+  assert.equal(record([other]).target.uuid, other);
+  assert.equal(record([uuid, other]).record.is_target, false);
+  assert.equal(record([uuid, other]).ambiguous, true);
+  assert.equal(record([]).record.is_target, false);
+  config.targets[1].enabled = false;
+  assert.equal(record([other]).record.is_target, false);
+  assert.equal(record([uuid, other]).record.is_target, false);
+  assert.equal(record([uuid, other]).ambiguous, true);
+});
+
 test("default records redact values; discovery is shape-only and raw is opt-in", () => {
   const payload = {
     hook: "page-notification", title: "Example Sender", body: "Sent you a chat", uuids: [uuid],

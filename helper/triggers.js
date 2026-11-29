@@ -42,6 +42,16 @@ class Triggers {
         throw new Error("Invalid trigger state.");
       }
       this.state = state;
+      if (state.version === 2) {
+        const validTimes = (value) => value && typeof value === "object" && !Array.isArray(value) &&
+          Object.entries(value).every(([key, time]) => EVENT_TYPES.includes(key) && Number.isSafeInteger(time) && time >= 0);
+        if (!/^[0-9a-f]{64}$/.test(state.secret) || !validTimes(state.legacyLastByType) ||
+            !state.lastByTarget || typeof state.lastByTarget !== "object" || Array.isArray(state.lastByTarget) ||
+            Object.keys(state.lastByTarget).length > 10 ||
+            Object.entries(state.lastByTarget).some(([key, times]) => !/^[0-9a-f]{64}$/.test(key) || !validTimes(times))) {
+          throw new Error("Invalid trigger state.");
+        }
+      } else if (state.version !== undefined) throw new Error("Invalid trigger state.");
     } catch (error) {
       if (error.code !== "ENOENT") throw new Error("Cannot read trigger state; refusing to run triggers.");
     }
@@ -67,11 +77,14 @@ class Triggers {
     });
   }
 
-  handle(event, sender) {
+  handle(event, sender, target) {
     const cfg = this.config.trigger;
+    const multi = Array.isArray(this.config.targets);
+    const confirmed = multi ? target && target.enabled && target.confirmed &&
+      this.config.targets.some((item) => item === target) :
+      this.config.targetUuid && this.config.confirmedTargetUuid === this.config.targetUuid;
     if (!cfg.enabled || event.record_type !== "event" || event.is_target !== true ||
-        event.identity_basis !== "uuid-candidate" || !this.config.targetUuid ||
-        this.config.confirmedTargetUuid !== this.config.targetUuid ||
+        event.identity_basis !== "uuid-candidate" || !confirmed ||
         !this.config.history.eventTypes.includes(event.event_type) || !cfg.eventTypes.includes(event.event_type) ||
         !UUID.test(event.nonce)) return;
     const actions = [
@@ -79,13 +92,28 @@ class Triggers {
       ...(cfg.script ? [{ kind: "script", file: cfg.script, args: [] }] : [])
     ];
     const now = Date.now();
+    if (multi && this.state.version !== 2) {
+      this.state = { ...this.state, version: 2, secret: crypto.randomBytes(32).toString("hex"),
+        legacyLastByType: { ...this.state.lastByType }, lastByTarget: {} };
+    }
+    const key = multi ? crypto.createHmac("sha256", this.state.secret).update(target.uuid).digest("hex") : null;
+    const runningKey = (action) => multi ? `${key}:${action.kind}` : action.kind;
     const duplicate = this.state.nonces.includes(event.nonce);
-    const cooling = now - (this.state.lastByType[event.event_type] ?? 0) < cfg.cooldownSeconds * 1000;
-    const runnable = actions.some((action) => !this.running.has(action.kind));
+    const last = multi ? Math.max(this.state.legacyLastByType[event.event_type] ?? 0,
+      this.state.lastByTarget[key]?.[event.event_type] ?? 0) : this.state.lastByType[event.event_type] ?? 0;
+    const cooling = now - last < cfg.cooldownSeconds * 1000;
+    const runnable = actions.some((action) => !this.running.has(runningKey(action))) && this.running.size < 10;
     if (!duplicate) {
       const previous = this.state;
-      this.state = { nonces: [...previous.nonces, event.nonce].slice(-2000),
+      this.state = { ...previous, nonces: [...previous.nonces, event.nonce].slice(-2000),
         lastByType: { ...previous.lastByType } };
+      if (multi) {
+        const keys = new Set(this.config.targets.map((item) => crypto.createHmac("sha256", this.state.secret).update(item.uuid).digest("hex")));
+        this.state.lastByTarget = Object.fromEntries(Object.entries(previous.lastByTarget).filter(([item]) => keys.has(item)));
+        if (!cooling && runnable) this.state.lastByTarget[key] = { ...this.state.lastByTarget[key], [event.event_type]: now };
+      } else if (previous.version === 2 && !cooling && runnable) {
+        this.state.legacyLastByType = { ...previous.legacyLastByType, [event.event_type]: now };
+      }
       if (!cooling && runnable) this.state.lastByType[event.event_type] = now;
       try { this.save(); } catch {
         this.state = previous;
@@ -98,16 +126,16 @@ class Triggers {
       const id = crypto.randomUUID();
       if (duplicate) this.emit(event, action.kind, "skipped_duplicate", id);
       else if (cooling) this.emit(event, action.kind, "skipped_cooldown", id);
-      else if (this.running.has(action.kind)) this.emit(event, action.kind, "skipped_overlap", id);
+      else if (this.running.has(runningKey(action)) || this.running.size >= 10) this.emit(event, action.kind, "skipped_overlap", id);
       else if (cfg.dryRun) this.emit(event, action.kind, "dry_run", id);
       else this.run(event, action, id, action.kind === "shortcut" && cfg.shortcutInputFields.length
-        ? shortcutInput(event, cfg.shortcutInputFields, sender) : undefined);
+        ? shortcutInput(event, cfg.shortcutInputFields, sender) : undefined, runningKey(action));
     }
   }
 
-  run(event, action, id, input) {
+  run(event, action, id, input, runningKey = action.kind) {
     this.emit(event, action.kind, "started", id);
-    this.running.add(action.kind);
+    this.running.add(runningKey);
     const start = Date.now();
     let resolvePending;
     let inputFailed = false;
@@ -122,7 +150,7 @@ class Triggers {
         console.error("Cannot write trigger outcome to local JSONL.");
         process.exitCode = 1;
       } finally {
-        this.running.delete(action.kind);
+        this.running.delete(runningKey);
         this.pending.delete(pending);
         resolvePending();
       }

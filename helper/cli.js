@@ -13,7 +13,7 @@ const { acquireLock, alive } = require("./lock");
 const { GapMonitor, readState, statusFromState } = require("./monitor");
 const { machineStatus } = require("./status-json");
 const { layout } = require("./layout");
-const { Contacts, discoveryState, startDiscovery, stopDiscovery, observeNotification, targetKey, readDiscoveryDiagnostic } = require("./contacts");
+const { Contacts, discoveryState, startDiscovery, stopDiscovery, observeNotification, targetKey, targetKeys, readDiscoveryDiagnostic } = require("./contacts");
 
 const root = __dirname;
 const storage = layout(root, process.env.SNAP_HOME);
@@ -136,18 +136,19 @@ async function main(args) {
     let pipeline;
     let monitor;
     try {
-      pipeline = new Pipeline({ config, log, rawLog, database, stateFile, labelEvent: (record) => {
+      pipeline = new Pipeline({ config, log, rawLog, database, stateFile, labelEvent: (record, target) => {
         if (!fs.existsSync(contactsFile)) return;
         const contacts = new Contacts(contactsFile, { busyTimeout: 100 });
-        try { contacts.labelEvent(targetKey(config), record); } finally { contacts.close(); }
+        try { contacts.labelEvent(target?.uuid ?? targetKey(config), record); } finally { contacts.close(); }
       } });
       monitor = new GapMonitor({ config: config.monitor, stateFile: monitorStateFile, record: (record) => pipeline.record(record) });
       console.log("Watching loopback Chrome; notification attempts and health are logged locally. Press Ctrl+C to stop.");
-      const watcher = new CdpWatcher({ config, options, record: (record, raw = false, sender) => pipeline.record(record, raw, sender),
-        observe: (payload, isTarget = false) => {
+      const watcher = new CdpWatcher({ config, options, record: (record, raw = false, sender, target) => pipeline.record(record, raw, sender, target),
+        observe: (payload, isTarget = false, target) => {
           try {
-            return observeNotification(payload, config.targetUuid, contactsFile, discoveryFile, config.history.retentionDays,
-              Date.now(), isTarget, discoveryDiagnosticFile);
+            return observeNotification(payload, target?.uuid ?? (Array.isArray(config.targets) ? targetKeys(config) : config.targetUuid),
+              contactsFile, discoveryFile, config.history.retentionDays,
+              Date.now(), isTarget, discoveryDiagnosticFile, targetKeys(config));
           } catch {
             console.error("Contact discovery is unavailable; no contact was recorded.");
             return true;
@@ -167,7 +168,7 @@ async function main(args) {
           try {
             if (fs.existsSync(contactsFile)) {
               const contacts = new Contacts(contactsFile, { busyTimeout: 100 });
-              try { contacts.prune(targetKey(config), Date.now(), config.history.retentionDays); } finally { contacts.close(); }
+              try { contacts.prune(targetKeys(config), Date.now(), config.history.retentionDays); } finally { contacts.close(); }
             }
           } catch { console.error("Contact retention cleanup is unavailable."); }
         }
@@ -199,7 +200,8 @@ async function main(args) {
           counts = {
             contacts: db.prepare("SELECT count(*) AS count FROM contacts").get().count,
             observations: db.prepare("SELECT count(*) AS count FROM observations").get().count,
-            current_target: db.prepare("SELECT count(*) AS count FROM contacts WHERE candidate=?").get(targetKey(config)).count
+            current_target: targetKeys(config).reduce((count, key) =>
+              count + db.prepare("SELECT count(*) AS count FROM contacts WHERE candidate=?").get(key).count, 0)
           };
         } finally { db.close(); }
       } catch (error) {
@@ -231,12 +233,16 @@ async function main(args) {
       try {
         if (action === "list") {
           const state = discoveryState(discoveryFile);
-          console.log(JSON.stringify({ contacts: contacts.list(targetKey(config), Date.now(), config.history.retentionDays),
+          console.log(JSON.stringify({ contacts: contacts.list(targetKeys(config), Date.now(), config.history.retentionDays),
             discovery: { active: Boolean(state), expires: state?.expires ?? null } }));
         }
         else {
           if (action === "rename") contacts.rename(input.handle, input.name);
-          if (action === "nickname-current") contacts.nicknameCurrent(targetKey(config), input.name);
+          if (action === "nickname-current") {
+            const keys = targetKeys(config);
+            if (keys.length !== 1) throw new Error("Choose a person to rename.");
+            contacts.nicknameCurrent(keys[0], input.name);
+          }
           if (action === "forget") contacts.forget(input.handle);
           if (action === "pin") contacts.pin(input.handle);
           if (action === "forget-all") contacts.forgetAll();
@@ -265,7 +271,8 @@ async function main(args) {
       console.log(JSON.stringify({ valid: true }));
     } catch (error) {
       const labels = ["root configuration", "history configuration", "trigger configuration",
-        "monitor configuration", "monitor.alerts configuration", "targetUuid", "targetName", "confirmedTargetUuid",
+        "monitor configuration", "monitor.alerts configuration", "targets configuration", "target configuration",
+        "target uuid", "target displayName", "target confirmed", "target enabled", "targetUuid", "targetName", "confirmedTargetUuid",
         "history.targetOnly", "history.eventTypes", "history.retentionDays", "history.jsonlAll",
         "trigger.enabled", "trigger.dryRun", "trigger.eventTypes", "trigger.cooldownSeconds", "trigger.timeoutSeconds",
         "trigger.shortcut", "trigger.script", "trigger.shortcutInputFields", "monitor.gapSeconds", "monitor.alerts.enabled", "monitor.alerts.dryRun",
