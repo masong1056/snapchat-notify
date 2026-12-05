@@ -1,10 +1,12 @@
-// Renders the DMG window background (Violet Signal light palette) as a TIFF.
+// Renders the DMG window background as a TIFF in the app's own look: the yellow accent of the app and its icon
+// on the light surface palette (see SnapCore/VioletPalette.swift, light scheme).
 // Usage: swift background.swift <output.tiff> <scale>
 // The image is 660 x 420 points; scale 2 gives the Retina image.
 //
-// Finder draws icon labels in dark text over a picture background in both light and dark mode, so the
-// background is light. Finder anchors the picture at the window's top-left and the visible content area is
-// slightly shorter than the window frame, so nothing important sits in the bottom 40 points.
+// Finder draws icon labels in dark text over a picture background in light and dark mode, so the picture is
+// light and each icon sits on a white plate that keeps its label readable. Finder anchors the picture at the
+// top-left of the window and the visible content area is about 30 points shorter than the window frame
+// (the title bar), so nothing important sits below y = 380 measured from the top.
 import AppKit
 
 let args = CommandLine.arguments
@@ -14,7 +16,8 @@ guard args.count == 3, let scale = Int(args[2]), scale == 1 || scale == 2 else {
 }
 
 let width = 660, height = 420
-let iconCenterFromTop: CGFloat = 190 // must match icon_locations in settings.py
+// These must match icon_locations in settings.py (centers, measured from the top-left).
+let appCenter = CGPoint(x: 165, y: 205), applicationsCenter = CGPoint(x: 495, y: 205)
 let pixelWidth = width * scale, pixelHeight = height * scale
 
 func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
@@ -32,13 +35,12 @@ NSGraphicsContext.saveGraphicsState()
 NSGraphicsContext.current = context
 context.cgContext.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
 
-// y grows upward from the bottom edge.
-let canvas = NSRect(x: 0, y: 0, width: width, height: height)
-NSGradient(colors: [color(0xF4F3E9), color(0xFFFFFF)])!.draw(in: canvas, angle: 90)
+// Drawing helpers take top-left coordinates, like Finder's icon locations.
+func flipY(_ y: CGFloat) -> CGFloat { CGFloat(height) - y }
 
-let iconY = CGFloat(height) - iconCenterFromTop
-NSGradient(colors: [color(0xFFF1AA, 0.75), color(0xFFF1AA, 0)])!
-    .draw(in: NSBezierPath(ovalIn: NSRect(x: 100, y: iconY - 130, width: 460, height: 260)), relativeCenterPosition: .zero)
+// Light surface with the app's yellow hero tint fading down from the top.
+let canvas = NSRect(x: 0, y: 0, width: width, height: height)
+NSGradient(colors: [color(0xFAFAF5), color(0xFFF9D1)])!.draw(in: canvas, angle: 90)
 
 func draw(_ text: String, size: CGFloat, weight: NSFont.Weight, hex: UInt32, centerY: CGFloat) {
     let style = NSMutableParagraphStyle()
@@ -49,34 +51,48 @@ func draw(_ text: String, size: CGFloat, weight: NSFont.Weight, hex: UInt32, cen
     ]
     let line = NSAttributedString(string: text, attributes: attributes)
     let box = line.boundingRect(with: NSSize(width: CGFloat(width) - 80, height: 200), options: [.usesLineFragmentOrigin])
-    line.draw(in: NSRect(x: 40, y: centerY - box.height / 2, width: CGFloat(width) - 80, height: box.height))
+    line.draw(in: NSRect(x: 40, y: flipY(centerY) - box.height / 2, width: CGFloat(width) - 80, height: box.height))
 }
 
-draw("Drag Snapchat Notify to Applications", size: 22, weight: .semibold, hex: 0x15150F, centerY: CGFloat(height) - 58)
-draw("Then open it from Applications to start the guided setup.", size: 13, weight: .regular, hex: 0x57574F,
-     centerY: CGFloat(height) - 88)
+draw("Install Snapchat Notify", size: 24, weight: .bold, hex: 0x15150F, centerY: 46)
+draw("Drag the app onto Applications, then open it to start setup.", size: 13, weight: .regular, hex: 0x57574F,
+     centerY: 76)
 
-// Arrow between the app icon (x = 165) and the Applications folder (x = 495).
-let arrowY = iconY + 8
-func stroke(_ path: NSBezierPath) {
-    path.lineWidth = 6
-    path.lineCapStyle = .round
-    path.lineJoinStyle = .round
-    color(0x15150F).setStroke()
-    path.stroke()
+// One white plate behind each icon and its label.
+for center in [appCenter, applicationsCenter] {
+    let plate = NSBezierPath(roundedRect: NSRect(x: center.x - 100, y: flipY(center.y + 98), width: 200, height: 184),
+                             xRadius: 26, yRadius: 26)
+    color(0x15150F, 0.07).setFill()
+    NSBezierPath(roundedRect: plate.bounds.offsetBy(dx: 0, dy: -3), xRadius: 26, yRadius: 26).fill()
+    color(0xFFFFFF).setFill()
+    plate.fill()
+    color(0xCAC9BE).setStroke()
+    plate.lineWidth = 1
+    plate.stroke()
 }
-let shaft = NSBezierPath()
-shaft.move(to: NSPoint(x: 262, y: arrowY))
-shaft.line(to: NSPoint(x: 394, y: arrowY))
-stroke(shaft)
-let head = NSBezierPath()
-head.move(to: NSPoint(x: 377, y: arrowY + 16))
-head.line(to: NSPoint(x: 396, y: arrowY))
-head.line(to: NSPoint(x: 377, y: arrowY - 16))
-stroke(head)
+
+// Yellow pill with a dark arrow between the plates, pointing at Applications.
+let pillCenterY = flipY(appCenter.y - 6)
+let pill = NSBezierPath(roundedRect: NSRect(x: 285, y: pillCenterY - 24, width: 90, height: 48), xRadius: 24, yRadius: 24)
+color(0xFFFC00).setFill()
+pill.fill()
+color(0x12120B, 0.25).setStroke()
+pill.lineWidth = 1
+pill.stroke()
+let arrow = NSBezierPath()
+arrow.move(to: NSPoint(x: 305, y: pillCenterY))
+arrow.line(to: NSPoint(x: 354, y: pillCenterY))
+arrow.move(to: NSPoint(x: 341, y: pillCenterY + 12))
+arrow.line(to: NSPoint(x: 355, y: pillCenterY))
+arrow.line(to: NSPoint(x: 341, y: pillCenterY - 12))
+arrow.lineWidth = 6
+arrow.lineCapStyle = .round
+arrow.lineJoinStyle = .round
+color(0x12120B).setStroke()
+arrow.stroke()
 
 draw("Not notarized: if macOS blocks the first launch, choose Open Anyway in Privacy & Security.",
-     size: 11, weight: .regular, hex: 0x706F64, centerY: 72)
+     size: 11, weight: .regular, hex: 0x706F64, centerY: 340)
 
 NSGraphicsContext.restoreGraphicsState()
 guard let data = rep.representation(using: .tiff, properties: [.compressionMethod: NSBitmapImageRep.TIFFCompression.lzw]) else { exit(1) }

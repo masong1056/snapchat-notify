@@ -81,6 +81,9 @@ fi
 swift "$ROOT/dmg/background.swift" "$WORK/background-1x.tiff" 1
 swift "$ROOT/dmg/background.swift" "$WORK/background-2x.tiff" 2
 tiffutil -cat "$WORK/background-1x.tiff" "$WORK/background-2x.tiff" -out "$WORK/background.tiff" >/dev/null 2>&1
+# Finder needs the 2x image to be marked 144 dpi. (-cathidpicheck rewrote it to 72 dpi, which is wrong here.)
+[ "$(tiffutil -info "$WORK/background.tiff" 2>&1 | grep -c 'Resolution: 144, 144')" = "1" ] \
+    || { echo "The Retina background is not marked 144 dpi." >&2; exit 1; }
 
 # The volume icon is a read-only copy of the app's own icon; the icon files are never modified.
 VOLUME_ICON=""

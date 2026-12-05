@@ -1,8 +1,10 @@
 # Build-time only: used by app/make-dmg.sh inside a throwaway virtual environment.
 # Installed with --require-hashes, so every package must be pinned with hashes.
-dmgbuild==1.6.5 \
-    --hash=sha256:c5cbeec574bad84a324348aa7c36d4aada04568c99fb104dec18d22ba3259f45 \
-    --hash=sha256:e19ab8c5e8238e6455d9ccb9175817be7fd62b9cdd1eef20f63dd88e0ec469ab
+# 1.6.7 stopped writing the background bookmark (pBBk) that newer Finder versions mishandle, which left DMG
+# windows with no background (dmgbuild/dmgbuild#273). Do not go back to 1.6.5 or earlier.
+dmgbuild==1.6.7 \
+    --hash=sha256:37ee5771c377beb3203d9164aae8046ffed8531c06edf9227f5788b3c599b1bf \
+    --hash=sha256:676b17acd448899f6d4a83b2184e0657480444ecb6ac9c4922889efad9e5dbfb
 ds_store==1.3.4 \
     --hash=sha256:6d8ae662921846c96b03c244a92aab19a5b4fb3d9cada118fc83cace9250f049 \
     --hash=sha256:fc9f8cac2fc9274c7271288c4a1b0802fa418489cded5e28363a35fa5061294a
