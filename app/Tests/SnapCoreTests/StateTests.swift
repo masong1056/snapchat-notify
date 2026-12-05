@@ -76,6 +76,36 @@ final class StateTests: XCTestCase {
         XCTAssertFalse(String(describing: status).contains("11111111"))
     }
 
+    func testSetupReadinessDoesNotRequireAnEnabledPersonButRetainsOtherChecks() throws {
+        let root = try fixture()
+        try Data(#"{"targets":[]}"#.utf8).write(to: root.appendingPathComponent("helper/config.json"))
+        try writeState(root)
+        var status = read(root)
+        XCTAssertEqual(status.overall.level, .degraded)
+        XCTAssertEqual(status.targetConfigured, false)
+        XCTAssertTrue(status.setupReady)
+        XCTAssertEqual(OverviewPresentation(status: status, hasRefreshed: true, history: nil,
+                                            historyUnavailable: false, settings: nil).target, "Choose someone to watch")
+        try Data(#"{"targets":[{"uuid":"11111111-1111-4111-8111-111111111111","enabled":false}]}"#.utf8)
+            .write(to: root.appendingPathComponent("helper/config.json"))
+        XCTAssertTrue(read(root).setupReady)
+        XCTAssertFalse(read(root, running: .unavailable).setupReady)
+        XCTAssertFalse(read(root, endpoint: .unavailable).setupReady)
+        XCTAssertFalse(read(root, endpoint: .unknown).setupReady)
+        XCTAssertFalse(read(root, agents: AgentStates(chrome: .available, watcher: .unavailable)).setupReady)
+        try writeState(root, state: "degraded", reason: "page-unattached", gap: "2026-11-29T07:59:50.000Z")
+        XCTAssertFalse(read(root).setupReady)
+        try writeState(root, updated: "2026-11-29T07:59:30.000Z")
+        XCTAssertFalse(read(root).setupReady)
+        try writeState(root, updated: "2026-11-29T08:01:00.000Z")
+        XCTAssertFalse(read(root).setupReady)
+        try writeState(root)
+        try Data(#"{"targets":[{"uuid":"invalid"}]}"#.utf8).write(to: root.appendingPathComponent("helper/config.json"))
+        status = read(root)
+        XCTAssertNil(status.targetConfigured)
+        XCTAssertFalse(status.setupReady)
+    }
+
     func testStaleDeadAgentsAndEndpointNeverGreen() throws {
         let root = try fixture()
         try writeState(root, updated: "2026-11-29T07:59:30.000Z")

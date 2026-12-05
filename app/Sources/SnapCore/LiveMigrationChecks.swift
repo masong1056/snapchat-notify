@@ -36,6 +36,30 @@ public struct LiveMigrationChecks {
         } while Date() < deadline
         throw MigrationError.refused("The monitor did not reach a verified healthy state within 30 seconds.")
     }
+    static func waitForSetupReadiness(read: () throws -> Status, verify: () throws -> Void,
+                                      timeout: TimeInterval = 30, now: () -> Date = Date.init,
+                                      sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) throws {
+        let deadline = now().addingTimeInterval(timeout)
+        repeat {
+            if try read().setupReady {
+                try verify()
+                return
+            }
+            sleep(1)
+        } while now() < deadline
+        throw MigrationError.refused("The monitor did not become ready within 30 seconds. Sign-in and delivery cannot be verified; try again.")
+    }
+
+    public func requireSetupReady(_ checkout: URL) throws {
+        let client = LaunchctlClient(checkout: checkout, home: home, runner: runner)
+        try Self.waitForSetupReadiness(read: {
+            let agents = AgentStates(chrome: try client.loaded(.chrome) ? .available : .unavailable,
+                                     watcher: try client.loaded(.watcher) ? .available : .unavailable)
+            return StateReader().read(checkout: checkout, agents: agents, endpoint: endpoint())
+        }, verify: {
+            try LoopbackBrowser(client: client).checkDedicatedProfile()
+        })
+    }
     public func captureProcesses(_ source: URL, _ destination: URL) throws -> [Int32] {
         var pids = [WatcherSnapshot(checkout: source).pid, WatcherSnapshot(checkout: destination).pid]
             .compactMap { $0 }.filter { $0 > 0 && StateReader.processLiveness($0) == .available }
@@ -73,6 +97,14 @@ public struct LiveMigrationChecks {
         _ = try BackendValidator().validate(node: node, checkout: helper.deletingLastPathComponent(), candidate: config,
                                             helperDirectory: helper)
     }
+    public func verifyChromeStarted(_ client: LaunchctlClient) throws {
+        let deadline = Date().addingTimeInterval(30)
+        repeat {
+            do { try LoopbackBrowser(client: client).checkDedicatedProfile(); return }
+            catch { Thread.sleep(forTimeInterval: 0.5) }
+        } while Date() < deadline
+        throw MigrationError.failed("The dedicated Chrome profile could not be verified within 30 seconds.")
+    }
     public func service() -> MigrationService {
         MigrationService(home: home, runner: runner, captureProcesses: captureProcesses, verifyStopped: verifyStopped,
                          verifyStarted: verifyStarted, validateConfig: validate, requireHealthy: requireHealthy)
@@ -80,5 +112,15 @@ public struct LiveMigrationChecks {
     public func runtimeUpdateService() -> RuntimeUpdateService {
         RuntimeUpdateService(home: home, runner: runner, captureProcesses: captureProcesses, verifyStopped: verifyStopped,
                              verifyStarted: verifyStarted, validateConfig: validate, requireHealthy: requireHealthy)
+    }
+    public func profileSwitchService() -> ProfileSwitchService {
+        ProfileSwitchService(home: home, runner: runner, captureProcesses: captureProcesses, verifyStopped: verifyStopped,
+                             verifyStarted: verifyStarted, requireHealthy: requireHealthy, requireSetupReady: requireSetupReady,
+                             verifyActiveChrome: verifyChromeStarted)
+    }
+    public func freshSetupService() -> FreshSetupService {
+        FreshSetupService(home: home, runner: runner, captureProcesses: captureProcesses, verifyStopped: verifyStopped,
+                          verifyStarted: verifyStarted, validateConfig: validate, requireHealthy: requireSetupReady,
+                          verifyActiveChrome: verifyChromeStarted)
     }
 }

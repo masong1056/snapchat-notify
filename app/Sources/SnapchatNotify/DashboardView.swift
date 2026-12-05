@@ -98,7 +98,7 @@ struct DashboardView: View {
         statChip("SNAPCHAT PAGE", value: summary.snapchat)
         statChip("PERSON", value: summary.target,
                  detail: model.status?.targetConfigured == true ?
-                    model.contacts?.contacts.first(where: \.selected)?.displayName : nil)
+                    WatchedPeople.overviewDetail(names: model.watchedPeopleNames) : nil)
     }
 
     private func sectionLabel(_ value: String) -> some View {
@@ -138,7 +138,7 @@ struct DashboardView: View {
                 if let date = summary.activityDate {
                     Text(dateText(date)).font(.system(size: 12)).foregroundStyle(Color(violetRGB: palette.secondary))
                 }
-                Text("A conversation signal is not a verified person ID.")
+                Text("The conversation name may not identify the right person.")
                     .font(.system(size: 12)).foregroundStyle(Color(violetRGB: palette.secondary))
             }
         }

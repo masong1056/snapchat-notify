@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import SnapCore
+import Darwin
 
 @MainActor
 final class AppModel: ObservableObject {
@@ -9,7 +10,9 @@ final class AppModel: ObservableObject {
     @Published var history: HistorySnapshot?
     @Published var historyError: String?
     @Published var loadedSettings: SettingsDraft?
+    @Published var configuredTargets: [WatchedTarget] = []
     var pendingSettings: (checkout: URL, document: ConfigDocument, draft: SettingsDraft)?
+    @Published var settingsRevision = 0
     @Published var filter: EventType?
     @Published var newestFirst = true
     @Published var showHealth = true
@@ -24,6 +27,18 @@ final class AppModel: ObservableObject {
     @Published var migrationMessage: String?
     @Published var migrationDiagnostic: String?
     @Published var runtimeRecovery = false
+    @Published var profileRecovery = false
+    @Published var profileAwaitingSignIn = false
+    @Published var setupRecovery = false
+    @Published var setupAwaitingSignIn = false
+    @Published var setupConnectionChecked = false
+    @Published var setupCheckMessage: String?
+    @Published var setupFinishedScreen = false
+    @Published var setupFinishing = false
+    @Published var uninstallComplete = false
+    @Published var uninstallError: String?
+    @Published var uninstallRunning = false
+    @Published var usesManagedProfile = false
     @Published var runtimePreview: RuntimeUpdatePreview?
     @Published var runtimeDiagnostic: String?
     @Published var contacts: ContactsSnapshot?
@@ -33,11 +48,34 @@ final class AppModel: ObservableObject {
     @Published var discoveryUnavailable = false
     @Published var navigationRequest: AppSection?
     @Published var modeRequest: InterfaceMode?
+    @Published var installationAssessment: InstallationAssessment = .uncertain
+    @Published var recoveryActionAvailable = false
     let fixtureMode: Bool
     private let fixtureState: String
     private var refreshing = false
     private var contactsRefreshedAt: Date?
     private var timer: Timer?
+
+    var guidedSetupActive: Bool {
+        setupFinishedScreen || setupFinishing || GuidedSetupRouting.isActive(assessment: installationAssessment,
+                                    freshAwaitingSignIn: setupAwaitingSignIn,
+                                    profileAwaitingSignIn: profileAwaitingSignIn)
+    }
+
+    var managedUninstallAvailable: Bool {
+        checkout == FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/SnapchatNotify").standardizedFileURL
+    }
+
+    var windowStatus: String {
+        if busy || contactsLoading { return "Working…" }
+        if uninstallComplete { return "Removed" }
+        if installationAssessment == .recovery(.uninstall) { return "Needs attention" }
+        if guidedSetupActive { return "Setting up" }
+        if overviewNeedsAttention || (status != nil && status?.overall.level != .healthy) { return "Needs attention" }
+        if status?.overall.level == .healthy { return "Watching" }
+        return "Checking…"
+    }
 
     init() {
         let args = CommandLine.arguments
@@ -46,54 +84,82 @@ final class AppModel: ObservableObject {
         }
         if let fixturePath = argumentPath ?? ProcessInfo.processInfo.environment["SNAP_NOTIFY_FIXTURE_CHECKOUT"] {
             fixtureMode = true
-            checkout = URL(fileURLWithPath: fixturePath, isDirectory: true)
             if let stateIndex = args.firstIndex(of: "--fixture-state"), args.indices.contains(stateIndex + 1) {
                 fixtureState = args[stateIndex + 1]
             } else { fixtureState = ProcessInfo.processInfo.environment["SNAP_NOTIFY_FIXTURE_STATE"] ?? "healthy" }
+            let fixture = URL(fileURLWithPath: fixturePath, isDirectory: true)
+            if ProcessInfo.processInfo.environment["SNAP_NOTIFY_FIXTURE_SETUP"] == "1" {
+                applyInstallation(InstallationInspector(home: fixture, savedPath: nil, managedAdoptionApplied: false).inspect())
+            } else {
+                checkout = fixture
+                installationAssessment = .existing(fixture)
+            }
         } else {
             fixtureMode = false
             fixtureState = ""
-            if let saved = UserDefaults.standard.string(forKey: "checkoutPath"), Self.isCheckout(URL(fileURLWithPath: saved)) {
-                checkout = URL(fileURLWithPath: saved, isDirectory: true)
-            } else {
-                let home = FileManager.default.homeDirectoryForCurrentUser
-                let candidates = ["GitHub/snapchat-notify", "Documents/GitHub/snapchat-notify", "snapchat-notify"]
-                checkout = candidates.map { home.appendingPathComponent($0, isDirectory: true) }.first(where: Self.isCheckout)
-                if let checkout { UserDefaults.standard.set(checkout.path, forKey: "checkoutPath") }
-            }
-            let migration = LiveMigrationChecks().service()
-            do {
-                if let journal = try migration.journal() {
-                    if journal.state == "pending" {
-                        migrationBlocked = true
-                        migrationMessage = "An interrupted migration requires recovery before monitoring controls or settings can be used."
-                    } else if journal.state == "complete",
-                              !UserDefaults.standard.bool(forKey: "managedAdoptionApplied"),
-                              checkout?.standardizedFileURL.path == URL(fileURLWithPath: journal.source).standardizedFileURL.path {
-                        checkout = migration.destination
-                        UserDefaults.standard.set(migration.destination.path, forKey: "checkoutPath")
-                        UserDefaults.standard.set(true, forKey: "managedAdoptionApplied")
-                    }
-                }
-            } catch {
-                migrationBlocked = true
-                migrationMessage = "The migration journal cannot be verified. Monitoring controls and settings are disabled."
-            }
-            do {
-                if try LiveMigrationChecks().runtimeUpdateService().journal()?.state == "pending" {
-                    migrationBlocked = true
-                    runtimeRecovery = true
-                    migrationMessage = "An interrupted runtime update requires recovery before monitoring controls or settings can be used."
-                }
-            } catch {
-                migrationBlocked = true
-                runtimeRecovery = true
-                migrationMessage = "The runtime update journal cannot be verified. Monitoring controls and settings are disabled."
-            }
+            reassessInstallation()
         }
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in await self?.refresh() }
         }
+    }
+
+    private func applyInstallation(_ assessment: InstallationAssessment) {
+        installationAssessment = assessment
+        checkout = nil
+        migrationBlocked = false
+        runtimeRecovery = false
+        profileRecovery = false
+        setupRecovery = false
+        recoveryActionAvailable = false
+        if case .existing(let path) = assessment { checkout = path }
+        if checkout == nil {
+            status = nil
+            history = nil
+            refreshedAt = nil
+            installationMessage = nil
+        }
+        if case .recovery(let recovery) = assessment {
+            migrationBlocked = true
+            switch recovery {
+            case .migration:
+                recoveryActionAvailable = true
+                migrationMessage = "An interrupted migration requires recovery before monitoring controls or settings can be used."
+            case .runtimeUpdate:
+                runtimeRecovery = true
+                recoveryActionAvailable = true
+                migrationMessage = "An interrupted runtime update requires recovery before monitoring controls or settings can be used."
+            case .profileSwitch:
+                profileRecovery = true
+                recoveryActionAvailable = true
+                migrationMessage = "An interrupted profile switch requires recovery before monitoring controls or settings can be used."
+            case .freshSetup:
+                setupRecovery = true
+                recoveryActionAvailable = true
+                migrationMessage = "First-time setup was interrupted. Resume setup or review the retained files before continuing."
+            case .uninstall:
+                migrationMessage = "Removal was interrupted. Resume it before using the app."
+            case .needsReview:
+                migrationMessage = "The recovery state cannot be verified. Monitoring controls and settings are disabled."
+            }
+        }
+    }
+
+    private func reassessInstallation() {
+        let defaults = UserDefaults.standard
+        let inspector = InstallationInspector(home: FileManager.default.homeDirectoryForCurrentUser,
+            savedPath: defaults.string(forKey: "checkoutPath"),
+            managedAdoptionApplied: defaults.bool(forKey: "managedAdoptionApplied"))
+        applyInstallation(inspector.inspect())
+        profileAwaitingSignIn = (try? LiveMigrationChecks().profileSwitchService().journal()?.state) == "awaiting_sign_in"
+        setupAwaitingSignIn = (try? LiveMigrationChecks().freshSetupService().journal()?.state) == "awaiting_sign_in"
+        if (profileAwaitingSignIn || setupAwaitingSignIn) && migrationMessage == nil {
+            migrationMessage = "Sign in to Snapchat, then continue setup."
+        }
+        if let checkout, LaunchctlClient(checkout: checkout).isManaged {
+            let client = LaunchctlClient(checkout: checkout)
+            usesManagedProfile = (try? client.chromeProfilePath()) == checkout.appendingPathComponent("chrome-profile").path
+        } else { usesManagedProfile = false }
     }
 
     static func isCheckout(_ url: URL) -> Bool {
@@ -118,13 +184,30 @@ final class AppModel: ObservableObject {
             alert.runModal()
             return
         }
+        let assessment = InstallationInspector(home: FileManager.default.homeDirectoryForCurrentUser,
+                                               savedPath: url.path, managedAdoptionApplied: true).inspect()
+        let accepted: Bool
+        switch assessment {
+        case .existing(let path), .incomplete(.some(let path)):
+            accepted = path.path == url.standardizedFileURL.path
+        default:
+            accepted = false
+        }
+        guard accepted else {
+            let alert = NSAlert()
+            alert.messageText = "Setup needs review"
+            alert.informativeText = "The selected folder conflicts with other setup or recovery information. Nothing was changed."
+            alert.runModal()
+            return
+        }
         guard url.standardizedFileURL == checkout?.standardizedFileURL || confirmDiscardSettings() else { return }
-        checkout = url
+        applyInstallation(assessment)
         UserDefaults.standard.set(url.path, forKey: "checkoutPath")
         UserDefaults.standard.set(true, forKey: "managedAdoptionApplied")
         status = nil
         history = nil
         loadedSettings = nil
+        configuredTargets = []
         Task { await refresh() }
     }
 
@@ -201,13 +284,27 @@ final class AppModel: ObservableObject {
         case .failure(let error): history = nil; historyError = error.localizedDescription
         }
         refreshedAt = Date()
+        reloadConfiguredTargets()
         if !fixtureMode && !busy && (contactsRefreshedAt == nil || Date().timeIntervalSince(contactsRefreshedAt!) >= 30) {
             await refreshContacts()
         }
     }
 
     var selectedContactName: String {
-        contacts?.contacts.first(where: \.selected)?.displayName ?? "Target"
+        WatchedPeople.names(targets: configuredTargets, contacts: contacts?.contacts ?? []).first ?? "Target"
+    }
+
+    var watchedPeopleNames: [String] {
+        WatchedPeople.names(targets: configuredTargets, contacts: contacts?.contacts ?? [])
+    }
+
+    var pendingWatchedPeople: [WatchedPeople.Pending] {
+        WatchedPeople.pending(targets: configuredTargets, contacts: contacts?.contacts ?? [])
+    }
+
+    func reloadConfiguredTargets() {
+        guard let checkout, !fixtureMode else { configuredTargets = []; return }
+        configuredTargets = (try? SettingsStore(checkout: checkout).load().initial.targets) ?? []
     }
 
     var discoveryActive: Bool {
@@ -460,6 +557,7 @@ final class AppModel: ObservableObject {
                 UserDefaults.standard.set(source, forKey: "checkoutPath")
             }
         } catch { migrationBlocked = true }
+        reassessInstallation()
         switch result {
         case .success(let journal):
             migrationMessage = journal?.state == "complete" ?
@@ -524,6 +622,7 @@ final class AppModel: ObservableObject {
             runtimeRecovery = true
             migrationBlocked = true
         }
+        reassessInstallation()
         switch result {
         case .success:
             migrationMessage = recover ? "The previous runtime and agents were restored; backups were retained." :
@@ -540,12 +639,309 @@ final class AppModel: ObservableObject {
         contactsRefreshedAt = nil
         await refresh()
     }
+
+    func runProfileSwitch(_ action: String) async {
+        guard !busy, !contactsLoading, !fixtureMode,
+              action == "recover" || !migrationBlocked else { return }
+        guard confirmDiscardSettings() else { return }
+        busy = true
+        migrationMessage = nil
+        setupCheckMessage = nil
+        let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+            Result {
+                let service = LiveMigrationChecks().profileSwitchService()
+                switch action {
+                case "switch": try service.switchProfile()
+                case "finish": try service.completeAfterSignIn()
+                case "recover": try service.recover()
+                default: throw MigrationError.refused("Unknown profile operation.")
+                }
+            }
+        }.value
+        reassessInstallation()
+        if action == "switch" || action == "recover" { setupConnectionChecked = false }
+        switch result {
+        case .success:
+            if action == "finish" && setupFinishing, case .existing = installationAssessment {
+                setupFinishedScreen = true
+            }
+            if action == "switch" {
+                migrationMessage = "The new browser is ready. Sign in to Snapchat and continue setup. The old browser profile remains untouched."
+            } else if action == "finish" {
+                migrationMessage = "The page hook is responding. Sign-in and delivery cannot be independently verified. If no person is selected, add someone in People or Settings to start watching. The old profile remains untouched."
+            } else {
+                migrationMessage = "The previous profile and agents were restored. Both profiles and backups were retained."
+            }
+        case .failure(let error):
+            migrationMessage = error is MigrationError || error is ControlError || error is RuntimeError
+                ? error.localizedDescription : "The profile operation could not complete because of a local file or command error."
+            setupCheckMessage = action == "finish" ?
+                "Setup couldn't finish yet. Make sure Snapchat is open, then try again." :
+                "We couldn't complete that step. Your files have been kept. Review setup details before trying again."
+        }
+        busy = false
+        await refresh()
+    }
+
+    func runFreshSetup(_ action: String) async {
+        guard !busy, !contactsLoading, !fixtureMode,
+              action == "resume" || !migrationBlocked else { return }
+        guard let resources = Bundle.main.resourceURL else { migrationMessage = "Bundled runtime is unavailable."; return }
+        let savedPath = UserDefaults.standard.string(forKey: "checkoutPath")
+        let adopted = UserDefaults.standard.bool(forKey: "managedAdoptionApplied")
+        busy = true
+        migrationMessage = nil
+        setupCheckMessage = nil
+        let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+            Result {
+                let service = LiveMigrationChecks().freshSetupService()
+                switch action {
+                case "setup": try service.provision(bundled: resources.appendingPathComponent("runtime"),
+                                                     savedPath: savedPath, managedAdoptionApplied: adopted)
+                case "resume": try service.resume()
+                case "finish": try service.completeAfterSignIn()
+                default: throw MigrationError.refused("Unknown setup operation.")
+                }
+            }
+        }.value
+        reassessInstallation()
+        if action != "finish" { setupConnectionChecked = false }
+        if case .success = result, action != "finish", let checkout {
+            UserDefaults.standard.set(checkout.path, forKey: "checkoutPath")
+            UserDefaults.standard.set(true, forKey: "managedAdoptionApplied")
+        }
+        switch result {
+        case .success:
+            if action == "finish" && setupFinishing, case .existing = installationAssessment {
+                setupFinishedScreen = true
+            }
+            migrationMessage = action == "finish" ? "The page hook is responding. Sign-in and delivery cannot be independently verified. If no person is selected, add someone in People or Settings to start watching." :
+                "Setup is ready. Open Snapchat and sign in, then continue setup."
+        case .failure(let error):
+            migrationMessage = error is MigrationError || error is ControlError || error is RuntimeError || error is ValidationFailure
+                ? error.localizedDescription : "Setup could not complete because of a local file or command error. Existing files were retained."
+            setupCheckMessage = action == "finish" ?
+                "Setup couldn't finish yet. Make sure Snapchat is open, then try again." :
+                "We couldn't complete that step. Your files have been kept. Review setup details before trying again."
+        }
+        busy = false
+        await refresh()
+    }
+
+    func checkSetupConnection() async {
+        guard !busy, !contactsLoading, !fixtureMode, !migrationBlocked, let checkout else { return }
+        busy = true
+        setupCheckMessage = nil
+        let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+            Result { try LiveMigrationChecks().requireSetupReady(checkout) }
+        }.value
+        busy = false
+        switch result {
+        case .success:
+            setupConnectionChecked = true
+            await refresh()
+            await refreshContacts()
+        case .failure:
+            setupCheckMessage = "We couldn't check the connection yet. Make sure Snapchat is open, then try again."
+        }
+    }
+
+    func stopSetupDiscovery() async -> Bool {
+        guard !fixtureMode else { return true }
+        let checkout = checkout ?? FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/SnapchatNotify").standardizedFileURL
+        busy = true
+        let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+            Result {
+                let client = ContactsClient(checkout: checkout)
+                try client.stopAndVerifyDiscovery()
+            }
+        }.value
+        busy = false
+        switch result {
+        case .success:
+            await refreshContacts()
+            return true
+        case .failure:
+            setupCheckMessage = "Couldn't stop finding people. Please try again before leaving setup."
+            return false
+        }
+    }
+
+    func finishGuidedSetup() async {
+        guard !busy, !contactsLoading, !migrationBlocked else { return }
+        setupCheckMessage = nil
+        guard await stopSetupDiscovery() else { return }
+        setupFinishing = true
+        if setupAwaitingSignIn {
+            await runFreshSetup("finish")
+        } else if profileAwaitingSignIn {
+            await runProfileSwitch("finish")
+        } else {
+            setupFinishing = false
+            setupCheckMessage = "Setup is no longer ready to finish. Please try again."
+            return
+        }
+        setupFinishing = false
+    }
+
+    func stageManualPerson(uuid: String, name: String) throws {
+        guard let checkout, !busy, !contactsLoading, !fixtureMode, !migrationBlocked else {
+            throw SettingsError.invalid("People cannot be changed right now.")
+        }
+        let document: ConfigDocument
+        var draft: SettingsDraft
+        if let pending = pendingSettings, pending.checkout == checkout {
+            document = pending.document
+            draft = pending.draft
+        } else {
+            document = try SettingsStore(checkout: checkout).load()
+            draft = document.initial
+        }
+        draft.targets.append(WatchedTarget(uuid: uuid.trimmingCharacters(in: .whitespacesAndNewlines),
+                                          displayName: name.trimmingCharacters(in: .whitespacesAndNewlines), confirmed: true))
+        _ = try document.reviewChanges(draft)
+        pendingSettings = (checkout, document, draft)
+        settingsRevision += 1
+    }
+
+    func selectSetupPerson(_ contact: Contact) async -> Bool {
+        guard let checkout, !busy, !contactsLoading else { return false }
+        setupCheckMessage = nil
+        do {
+            let document = try SettingsStore(checkout: checkout).load()
+            var draft = document.initial
+            draft.targets.append(WatchedTarget(uuid: "", displayName: contact.displayName,
+                                                confirmed: true, handle: contact.handle))
+            return await applySettings(document, draft: draft)
+        } catch {
+            setupCheckMessage = "We couldn't save that person. Try again."
+            return false
+        }
+    }
+
+    func saveSetupShortcut(_ name: String) async -> Bool {
+        guard let checkout, !busy, !contactsLoading, !migrationBlocked else { return false }
+        setupCheckMessage = nil
+        do {
+            let document = try SettingsStore(checkout: checkout).load()
+            let draft = try GuidedSetupShortcut.draft(document: document, name: name,
+                                                       freshSetup: setupAwaitingSignIn)
+            guard await applySettings(document, draft: draft) else {
+                setupCheckMessage = "We couldn't save the Shortcut. \(operationMessage ?? "Try again.")"
+                return false
+            }
+            return true
+        } catch {
+            setupCheckMessage = error is SettingsError ? error.localizedDescription :
+                "We couldn't load your settings. Try again."
+            return false
+        }
+    }
+
+    func exportSettings() {
+            guard let checkout else { uninstallError = "Settings are unavailable."; return }
+            do {
+                let data = try SettingsExport.redacted(SettingsStore(checkout: checkout).load().initial)
+                let panel = NSSavePanel()
+                panel.nameFieldStringValue = "Snapchat Notify settings.json"
+                panel.message = "This file contains basic switches, activity types and timing settings, not people, names, IDs, Shortcut or script names, or passwords. It cannot restore your complete setup."
+                guard panel.runModal() == .OK, let url = panel.url else { return }
+                let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+                guard fd >= 0 else { throw ControlError.failed("Choose a new file name; existing files are not replaced.") }
+                let output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                defer { try? output.close() }
+                try output.write(contentsOf: data)
+                try output.synchronize()
+                uninstallError = nil
+            } catch {
+                uninstallError = error.localizedDescription
+            }
+        }
+
+    func uninstall() async {
+            guard !busy, !contactsLoading, !fixtureMode,
+                  installationAssessment == .recovery(.uninstall) || (managedUninstallAvailable && !migrationBlocked) else { return }
+            guard confirmDiscardSettings() else { return }
+            busy = true
+            uninstallRunning = true
+            uninstallError = nil
+            let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                Result {
+                    let checks = LiveMigrationChecks()
+                    let service = ManagedUninstall(captureProcesses: checks.captureProcesses, verifyStopped: checks.verifyStopped)
+                    try service.remove()
+                }
+            }.value
+            switch result {
+            case .success:
+                if let identifier = Bundle.main.bundleIdentifier {
+                    UserDefaults.standard.removePersistentDomain(forName: identifier)
+                    guard UserDefaults.standard.synchronize() else {
+                        uninstallError = "App preferences could not be cleared. Resume removal to retry."
+                        reassessInstallation()
+                        busy = false
+                        uninstallRunning = false
+                        return
+                    }
+                } else {
+                    uninstallError = "App preferences could not be identified. Resume removal to retry."
+                    reassessInstallation()
+                    busy = false
+                    uninstallRunning = false
+                    return
+                }
+                let finishing: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
+                    Result {
+                        let checks = LiveMigrationChecks()
+                        try ManagedUninstall(captureProcesses: checks.captureProcesses, verifyStopped: checks.verifyStopped).finish()
+                    }
+                }.value
+                switch finishing {
+                case .success:
+                    checkout = nil
+                    status = nil
+                    pendingSettings = nil
+                    uninstallComplete = true
+                case .failure(let error):
+                    uninstallError = error.localizedDescription
+                    reassessInstallation()
+                }
+            case .failure(let error):
+                uninstallError = error.localizedDescription
+                reassessInstallation()
+            }
+            if let uninstallError {
+                operationNeedsAttention = true
+                operationMessage = uninstallError
+            }
+            busy = false
+            uninstallRunning = false
+    }
 }
 
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     weak var model: AppModel?
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        model?.confirmDiscardSettings() == false ? .terminateCancel : .terminateNow
+        guard let model else { return .terminateNow }
+        if model.uninstallRunning { return .terminateCancel }
+        guard model.confirmDiscardSettings() else { return .terminateCancel }
+        guard (model.setupAwaitingSignIn || model.profileAwaitingSignIn), !model.fixtureMode else { return .terminateNow }
+        guard !model.busy, !model.contactsLoading else {
+            model.setupCheckMessage = "Please wait for the current action before quitting."
+            return .terminateCancel
+        }
+        Task { @MainActor in
+            let stopped = await model.stopSetupDiscovery()
+            if !stopped {
+                let alert = NSAlert()
+                alert.messageText = "Couldn't stop finding people"
+                alert.informativeText = "The app will stay open so you can retry. Finding people is also set to expire automatically."
+                alert.runModal()
+            }
+            sender.reply(toApplicationShouldTerminate: stopped)
+        }
+        return .terminateLater
     }
     func applicationDidUpdate(_ notification: Notification) {
         guard let menu = NSApp.mainMenu else { return }
@@ -578,6 +974,7 @@ struct SnapchatNotifyApp: App {
         .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .help) { HelpMenuButton() }
             CommandGroup(replacing: .appInfo) {
                 Button("About Snapchat Notify") {
                     NSApplication.shared.orderFrontStandardAboutPanel(options: [
@@ -589,24 +986,39 @@ struct SnapchatNotifyApp: App {
             CommandMenu("Navigate") {
                 Button("Refresh") { Task { await model.refresh() } }
                     .keyboardShortcut("r", modifiers: .command)
+                    .disabled(model.guidedSetupActive)
                 Button("Simple mode") { model.modeRequest = .simple }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
+                    .disabled(model.guidedSetupActive)
                 Button("Advanced mode") { model.modeRequest = .advanced }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
+                    .disabled(model.guidedSetupActive)
                 Divider()
-                Button("Overview") { model.navigationRequest = .dashboard }.keyboardShortcut("1", modifiers: .command)
-                Button("People") { model.navigationRequest = .contacts }.keyboardShortcut("2", modifiers: .command)
-                Button("Settings") { model.navigationRequest = .settings }.keyboardShortcut("3", modifiers: .command)
-                Button("Activity") { model.navigationRequest = .history }.keyboardShortcut("4", modifiers: .command)
-                Button("Diagnostics") { model.navigationRequest = .diagnostics }.keyboardShortcut("5", modifiers: .command)
+                Button("Overview") { model.navigationRequest = .dashboard }.keyboardShortcut("1", modifiers: .command).disabled(model.guidedSetupActive)
+                Button("People") { model.navigationRequest = .contacts }.keyboardShortcut("2", modifiers: .command).disabled(model.guidedSetupActive)
+                Button("Settings") { model.navigationRequest = .settings }.keyboardShortcut("3", modifiers: .command).disabled(model.guidedSetupActive)
+                Button("Activity") { model.navigationRequest = .history }.keyboardShortcut("4", modifiers: .command).disabled(model.guidedSetupActive)
+                Button("Diagnostics") { model.navigationRequest = .diagnostics }.keyboardShortcut("5", modifiers: .command).disabled(model.guidedSetupActive)
             }
         }
+        Window("Snapchat Notify Help", id: "help") { HelpView() }
         MenuBarExtra {
             MenuContent().environmentObject(model)
         } label: {
             Image(systemName: model.overviewNeedsAttention ? "exclamationmark.triangle" :
                     model.status?.overall.level == .healthy ? "bell.badge" : "bell.badge.slash")
         }
+    }
+}
+
+struct HelpMenuButton: View {
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Button("Snapchat Notify Help") {
+            openWindow(id: "help")
+            NSApplication.shared.activate(ignoringOtherApps: true)
+        }
+        .keyboardShortcut("?", modifiers: .command)
     }
 }
 
@@ -625,11 +1037,11 @@ struct MenuContent: View {
             openWindow(id: "main")
             NSApplication.shared.activate(ignoringOtherApps: true)
         }
-        Button("Open Settings") { open(.settings) }
-        Button("Open Activity in Advanced") { open(.history) }
+        Button("Open Settings") { open(.settings) }.disabled(model.guidedSetupActive)
+        Button("Open Activity in Advanced") { open(.history) }.disabled(model.guidedSetupActive)
         Text(mode == .simple ? "Delivery can’t be confirmed" : "Delivery unverified")
         Divider()
-        MenuMonitoringControls()
+        if !model.guidedSetupActive { MenuMonitoringControls() }
         if let message = model.operationMessage {
             Text(mode == .simple ? (model.operationNeedsAttention ? "The last action needs attention." : "Check current status for the last request.") : message)
         }
@@ -646,6 +1058,57 @@ struct MenuContent: View {
             openWindow(id: "main")
         }
         NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+}
+
+private struct SetupView: View {
+    @EnvironmentObject private var model: AppModel
+    @Environment(\.colorScheme) private var scheme
+    @State private var showSetup = false
+
+    var body: some View {
+        let content = SetupPresentation(assessment: model.installationAssessment)
+        let palette = VioletPalette.forScheme(scheme)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Image(systemName: "folder.badge.questionmark")
+                    .font(.system(size: 32))
+                    .foregroundStyle(Color(violetRGB: palette.accent))
+                    .accessibilityHidden(true)
+                Text(content.title).font(.title2.bold())
+                Text(content.message)
+                ForEach(content.steps, id: \.self) { step in
+                    Label(step, systemImage: "circle.fill")
+                        .labelStyle(.titleAndIcon)
+                }
+                if !model.migrationBlocked {
+                    if model.installationAssessment == .fresh {
+                        Button("Review first-time setup…") { showSetup = true }
+                            .disabled(model.fixtureMode || model.busy)
+                    }
+                    Button("Choose an existing setup…") { model.chooseCheckout() }
+                        .disabled(model.fixtureMode || model.busy)
+                }
+            }
+            .foregroundStyle(Color(violetRGB: palette.text))
+            .frame(maxWidth: 520, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+            .padding(32)
+        }
+        .background(Color(violetRGB: palette.canvas))
+        .sheet(isPresented: $showSetup) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Review first-time setup").font(.title2.bold())
+                Text("Create a private installation and a new empty Chrome profile in Application Support. Install and start the two owned user LaunchAgents; the app does not supervise them.")
+                Text("You must install Google Chrome and sign in to Snapchat yourself. No credentials are collected or copied. Monitoring needs a logged-in Mac and can miss activity.")
+                Text("Chrome may create cache under Library/Caches. LaunchAgents, app preferences and temporary files are stored in their usual macOS locations.")
+                HStack {
+                    Button("Cancel") { showSetup = false }
+                    Button("Set up") { showSetup = false; Task { await model.runFreshSetup("setup") } }
+                        .disabled(model.busy || model.fixtureMode)
+                }
+            }.padding(24).frame(width: 600)
+        }
     }
 }
 
@@ -669,6 +1132,7 @@ struct MainView: View {
     @AppStorage(InterfaceNavigation.explanationKey) private var explanationSeen = false
     @State private var showExplanation = false
     @State private var selection = AppSection.dashboard
+    @State private var dismissedNotices = NoticeDismissals()
     private var mode: InterfaceMode { InterfaceNavigation.mode(stored: modeValue) }
     private var palette: VioletPalette { .forScheme(scheme) }
 
@@ -678,52 +1142,106 @@ struct MainView: View {
         selection = section
     }
 
-    private func attention(_ message: String, destination: AttentionDestination) -> some View {
-        StatusNotice(message: message) {
-            Button("Review in Advanced") { showAdvanced(destination) }
+    private var activeNotices: [String: String] {
+        var result: [String: String] = [:]
+        if model.fixtureMode { result["fixture"] = "fixture" }
+        if model.discoveryActive {
+            result["discovery"] = "active:\(model.discoveryStatus?.expires ?? 0)"
+        } else if model.discoveryUnavailable { result["discovery"] = "unavailable" }
+        if let message = model.migrationMessage {
+            result["migration"] = "\(message)|\(model.migrationBlocked)|\(model.migrationDiagnostic ?? "")|\(model.runtimeDiagnostic ?? "")"
+        }
+        if let status = model.status, status.overall.level != .healthy {
+            result["Monitoring needs attention. Activity may be missed."] =
+                "\(status.overall.level.rawValue)|\(status.overall.detail)|\(status.gapReason)"
+        } else if model.checkout != nil && model.status == nil && model.refreshedAt != nil {
+            result["Monitoring status is unavailable."] = "unavailable"
+        }
+        if let message = model.installationMessage, !model.fixtureMode {
+            result["The monitoring setup needs attention."] = message
+        }
+        if model.operationNeedsAttention, let message = model.operationMessage {
+            result["The last action could not be completed."] = message
+        }
+        if model.settingsDiagnostic != nil || model.settingsLocalError {
+            result["Settings need attention before they can be applied."] = model.settingsDiagnostic ?? "local error"
+        }
+        if let error = model.historyError { result["Activity history is unavailable."] = error }
+        if let alert = model.history?.health.first(where: { $0.label.hasPrefix("Gap alert") }),
+           ["Gap alert failed", "Gap alert timed out"].contains(alert.label) {
+            result["A monitoring alert did not complete."] = alert.label
+        }
+        if let shortcut = model.history?.lastShortcutResult,
+           ["Shortcut: Failed", "Shortcut: Timed out", "Shortcut: State error"].contains(shortcut.label) {
+            result["The last Shortcut needs attention."] = shortcut.label
+        }
+        if let error = model.contactsError { result["Contacts need attention."] = error }
+        return result
+    }
+
+    private func isVisible(_ key: String) -> Bool {
+        guard let signature = activeNotices[key] else { return false }
+        return !dismissedNotices.isDismissed(key, signature: signature)
+    }
+
+    private func dismiss(_ key: String) {
+        guard let signature = activeNotices[key] else { return }
+        dismissedNotices.dismiss(key, signature: signature)
+    }
+
+    @ViewBuilder private func attention(_ message: String, destination: AttentionDestination, key: String? = nil) -> some View {
+        let noticeKey = key ?? message
+        if isVisible(noticeKey) {
+            StatusNotice(message: message, onDismiss: { dismiss(noticeKey) }) {
+                Button("Review in Advanced") { showAdvanced(destination) }
+            }
         }
     }
 
     private var notices: some View {
         VStack(spacing: 6) {
-            if model.fixtureMode {
-                Text("FIXTURE MODE — simulated probes; not live monitoring")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color(violetRGB: palette.text))
-                    .frame(maxWidth: .infinity).padding(8)
-                    .background(Color(violetRGB: palette.raised), in: RoundedRectangle(cornerRadius: 12))
+            if model.fixtureMode && isVisible("fixture") {
+                StatusNotice(message: "FIXTURE MODE — simulated probes; not live monitoring",
+                             onDismiss: { dismiss("fixture") }) { EmptyView() }
             }
             if model.discoveryActive {
-                HStack {
-                    Label("Finding people until \(dateText(model.discoveryStatus?.expires.map { Date(timeIntervalSince1970: $0 / 1000) })). Names may be saved on this Mac.", systemImage: "person.2")
-                        .foregroundStyle(Color(violetRGB: palette.text))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Manage") { selection = .contacts }
-                        .buttonStyle(VioletButtonStyle())
-                }
-                .padding(14)
-                .background(Color(violetRGB: palette.raised), in: RoundedRectangle(cornerRadius: 18))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 18)
-                        .strokeBorder(Color(violetRGB: contrast == .increased ? palette.controlBorder : palette.hairline),
-                                      lineWidth: contrast == .increased ? 2 : 1)
+                if isVisible("discovery") {
+                    StatusNotice(message: "Finding people until \(dateText(model.discoveryStatus?.expires.map { Date(timeIntervalSince1970: $0 / 1000) })). Names may be saved on this Mac.",
+                                 onDismiss: { dismiss("discovery") }) {
+                        Button("Manage") { selection = .contacts }
+                            .buttonStyle(VioletButtonStyle())
+                    }
                 }
             } else if model.discoveryUnavailable {
-                attention("Finding people may still be on. Check People to review it.", destination: .contacts)
+                attention("Finding people may still be on. Check People to review it.", destination: .contacts, key: "discovery")
             }
-            if let message = model.migrationMessage {
+            if let message = model.migrationMessage, isVisible("migration") {
                 StatusNotice(message: mode == .simple ?
                     (model.migrationBlocked ? "A previous update or move needs recovery before controls can be used." :
+                        (model.setupAwaitingSignIn || model.profileAwaitingSignIn ?
+                         "Sign in to Snapchat to finish setup. Monitoring may miss activity." :
                         (model.migrationDiagnostic != nil || model.runtimeDiagnostic != nil ?
                          "An update or move needs attention. Review the details in Advanced." :
-                         "The last update or move finished. Review its details in Advanced.")) : message) {
-                    if model.migrationBlocked {
+                         "The last update or move finished. Review its details in Advanced."))) : message,
+                             onDismiss: { dismiss("migration") }) {
+                    if model.migrationBlocked && model.recoveryActionAvailable {
                         if model.runtimeRecovery {
                             Button("Recover runtime update") { Task { await model.runRuntimeUpdate(recover: true) } }
+                                .disabled(model.busy || model.contactsLoading || model.fixtureMode)
+                        } else if model.profileRecovery {
+                            Button("Recover profile switch") { Task { await model.runProfileSwitch("recover") } }
+                                .disabled(model.busy || model.contactsLoading || model.fixtureMode)
+                        } else if model.setupRecovery {
+                            Button("Resume setup") { Task { await model.runFreshSetup("resume") } }
                                 .disabled(model.busy || model.contactsLoading || model.fixtureMode)
                         } else {
                             Button("Recover migration") { Task { await model.runMigration(recover: true) } }
                                 .disabled(model.busy || model.contactsLoading || model.fixtureMode)
+                        }
+                        if model.setupAwaitingSignIn || model.profileAwaitingSignIn {
+                            Button("Open Snapchat Web") { Task { await model.runControl("open") } }
+                                .disabled(model.busy || model.contactsLoading || model.fixtureMode || model.migrationBlocked)
+                            Button("Check sign-in") { showAdvanced(.recovery) }
                         }
                     }
                     if model.migrationBlocked || model.migrationDiagnostic != nil || model.runtimeDiagnostic != nil {
@@ -761,12 +1279,24 @@ struct MainView: View {
                     attention("Contacts need attention.", destination: .contacts)
                 }
             }
+            if dismissedNotices.hasDismissed {
+                Button("Show dismissed notices") { dismissedNotices.showAll() }
+                    .buttonStyle(VioletButtonStyle())
+            }
         }
         .padding(.horizontal, 12)
     }
 
     var body: some View {
-        VStack(spacing: 0) {
+        Group {
+          if model.uninstallComplete {
+            RemovalCompleteView()
+          } else if model.installationAssessment == .recovery(.uninstall) {
+            RemovalRecoveryView()
+          } else if model.guidedSetupActive {
+            GuidedSetupView()
+          } else {
+          VStack(spacing: 0) {
           NoticeRegionLayout {
               notices.fixedSize(horizontal: false, vertical: true).hidden().accessibilityHidden(true)
               ScrollView { notices }
@@ -816,13 +1346,7 @@ struct MainView: View {
                     .navigationSplitViewColumnWidth(min: 170, ideal: 190)
                 } detail: {
                     if model.checkout == nil && selection != .diagnostics {
-                        VStack(spacing: 14) {
-                            Image(systemName: "folder.badge.questionmark").font(.system(size: 40))
-                            Text("Choose your existing setup").font(.title2.bold())
-                            Text("Select the folder containing your current setup. This won’t start or stop monitoring.")
-                                .multilineTextAlignment(.center).foregroundStyle(.secondary)
-                            Button("Choose folder…") { model.chooseCheckout() }
-                        }.padding(40).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        SetupView()
                     } else {
                         GeometryReader { geometry in
                             ZStack {
@@ -852,11 +1376,28 @@ struct MainView: View {
                         .background(Color(violetRGB: palette.canvas))
                     }
                 }
+          }
+          }
         }
         .toolbarBackground(Color(violetRGB: palette.canvas), for: .windowToolbar)
         .toolbarBackground(.visible, for: .windowToolbar)
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                HStack(spacing: 6) {
+                    if model.busy || model.contactsLoading {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Circle().fill(Color(violetRGB: model.windowStatus == "Needs attention" ? palette.attention : palette.accent))
+                            .frame(width: 8, height: 8)
+                    }
+                    Text(model.windowStatus).font(.caption.weight(.semibold))
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Status: \(model.windowStatus)")
+            }
+        }
         .onAppear {
-            if !explanationSeen { showExplanation = true }
+            if !explanationSeen && !model.guidedSetupActive { showExplanation = true }
             if model.fixtureMode,
                let name = ProcessInfo.processInfo.environment["SNAP_NOTIFY_FIXTURE_SECTION"],
                let section = AppSection(rawValue: name) {
@@ -875,6 +1416,12 @@ struct MainView: View {
             selection = InterfaceNavigation.landing(selection, in: requested)
             modeValue = requested.rawValue
             model.modeRequest = nil
+        }
+        .onChange(of: model.guidedSetupActive) {
+            if !model.guidedSetupActive && !explanationSeen { showExplanation = true }
+        }
+        .onChange(of: activeNotices) {
+            dismissedNotices.reconcile(activeNotices)
         }
         .alert("Simple and Advanced", isPresented: $showExplanation) {
             Button("Got it") { explanationSeen = true }
@@ -976,6 +1523,7 @@ struct DiagnosticsView: View {
     @EnvironmentObject private var model: AppModel
     @State private var showMigration = false
     @State private var showRuntimeUpdate = false
+    @State private var showProfileSwitch = false
     @State private var discoveryDiagnostic: String?
     @State private var discoveryDiagnosticError: String?
     @State private var discoveryDiagnosticLoading = false
@@ -995,9 +1543,15 @@ struct DiagnosticsView: View {
                 Text("Refreshed: \(dateText(model.refreshedAt))")
                 ForEach(model.status?.diagnostics ?? [], id: \.self) { Text($0).foregroundStyle(.orange) }
                 if let error = model.historyError { Text(error).foregroundStyle(.red) }
-                if model.migrationBlocked {
+                if model.migrationBlocked && model.recoveryActionAvailable {
                     if model.runtimeRecovery {
                         Button("Recover runtime update") { Task { await model.runRuntimeUpdate(recover: true) } }
+                            .disabled(model.busy || model.contactsLoading || model.fixtureMode)
+                    } else if model.profileRecovery {
+                        Button("Recover profile switch") { Task { await model.runProfileSwitch("recover") } }
+                            .disabled(model.busy || model.contactsLoading || model.fixtureMode)
+                    } else if model.setupRecovery {
+                        Button("Resume setup") { Task { await model.runFreshSetup("resume") } }
                             .disabled(model.busy || model.contactsLoading || model.fixtureMode)
                     } else {
                         Button("Recover migration") { Task { await model.runMigration(recover: true) } }
@@ -1055,9 +1609,14 @@ struct DiagnosticsView: View {
                     if let checkout = model.checkout, !LaunchctlClient(checkout: checkout).isManaged {
                         Button("Move to managed runtime…") { showMigration = true }.disabled(model.busy || model.contactsLoading || model.migrationBlocked)
                     } else if model.checkout != nil {
+                        if !model.usesManagedProfile && !model.profileAwaitingSignIn && !model.setupAwaitingSignIn {
+                            Button("Review new Chrome profile…") { showProfileSwitch = true }
+                                .disabled(model.busy || model.contactsLoading || model.migrationBlocked)
+                        }
                         Button("Preview runtime update…") {
                             Task { if await model.prepareRuntimeUpdate() { showRuntimeUpdate = true } }
-                        }.disabled(model.busy || model.contactsLoading || model.migrationBlocked)
+                        }.disabled(model.busy || model.contactsLoading || model.migrationBlocked ||
+                                   model.profileAwaitingSignIn || model.setupAwaitingSignIn)
                     }
                 }
                 Text("Actions only control the existing LaunchAgents.").foregroundStyle(.secondary)
@@ -1100,6 +1659,23 @@ struct DiagnosticsView: View {
                     }
                 }.padding(24).frame(width: 600)
             }
+        }
+        .sheet(isPresented: $showProfileSwitch) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(model.profileAwaitingSignIn ? "Restore previous profile" : "Review new Chrome profile").font(.title2.bold())
+                Text("Monitoring stops during the switch and activity may be missed. The old ~/SnapChrome profile is never moved, copied, or deleted.")
+                Text(model.profileAwaitingSignIn
+                     ? "The current new profile and its data remain in place. The previous owned agents will be restored."
+                     : "A new empty profile is created under Application Support. You must manually sign in to Snapchat again; no cookies or credentials are copied. Chrome may store cache under Library/Caches.")
+                HStack {
+                    Button("Cancel") { showProfileSwitch = false }
+                    Button(model.profileAwaitingSignIn ? "Restore previous profile" : "Switch profile") {
+                        let action = model.profileAwaitingSignIn ? "recover" : "switch"
+                        showProfileSwitch = false
+                        Task { await model.runProfileSwitch(action) }
+                    }.disabled(model.busy || model.contactsLoading || model.migrationBlocked)
+                }
+            }.padding(24).frame(width: 600)
         }
     }
     private func runtimeStatus(_ checkout: URL) -> String {

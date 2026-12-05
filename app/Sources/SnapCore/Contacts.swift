@@ -209,6 +209,10 @@ public struct ContactsClient {
         try command("start", arguments: [String(minutes)])
     }
     public func stop() throws { try command("stop") }
+    public func stopAndVerifyDiscovery() throws {
+        try stop()
+        guard try !discoveryStatus().active else { throw ContactsError.unavailable }
+    }
     private func validatedName(_ value: String) throws -> String {
         let name = value.trimmingCharacters(in: .whitespacesAndNewlines).precomposedStringWithCanonicalMapping
         guard !name.isEmpty, name.utf16.count <= 128,

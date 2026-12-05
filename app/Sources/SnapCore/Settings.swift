@@ -44,6 +44,31 @@ public struct SettingChange {
     public let newValue: String
 }
 
+public enum ShortcutAction {
+    public static func select(_ name: String, in draft: inout SettingsDraft) {
+        draft.shortcut = name
+        draft.script = ""
+        draft.triggerEnabled = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        draft.triggerDryRun = false
+    }
+}
+
+public enum GuidedSetupShortcut {
+    public static func draft(document: ConfigDocument, name: String, freshSetup: Bool) throws -> SettingsDraft {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { throw SettingsError.invalid("Enter a Shortcut name.") }
+        var draft = document.initial
+        if freshSetup {
+            guard draft.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw SettingsError.invalid("An existing script needs review in Settings.")
+            }
+        }
+        ShortcutAction.select(name, in: &draft)
+        try document.validate(draft)
+        return draft
+    }
+}
+
 public enum SettingsError: LocalizedError {
     case invalid(String), conflict, validation, applyFailed(String), rollbackFailed(String)
     public var errorDescription: String? {
@@ -236,14 +261,13 @@ public struct ConfigDocument {
               selectedConfirmed.isEmpty || validUUID(selectedConfirmed) else {
             throw SettingsError.invalid("Configured target is invalid.")
         }
-        if draft.triggerEnabled && !changingTargets {
-            guard (draft.targetHandle != nil || (!selected.isEmpty && selected.lowercased() == selectedConfirmed.lowercased())),
-                  !draft.shortcut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !script.isEmpty else {
-                throw SettingsError.invalid("Enabled triggers require a confirmed target and a Shortcut or script.")
+        if draft.triggerEnabled {
+            guard !draft.shortcut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !script.isEmpty else {
+                throw SettingsError.invalid("Choose a Shortcut before turning on automatic actions.")
             }
-            if draft.triggerEnabled && changingTargets {
-                guard !draft.shortcut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !script.isEmpty else {
-                    throw SettingsError.invalid("Enabled triggers require a Shortcut or script.")
+            if !changingTargets {
+                guard draft.targetHandle != nil || (!selected.isEmpty && selected.lowercased() == selectedConfirmed.lowercased()) else {
+                    throw SettingsError.invalid("Confirm a person in People before turning on actions in this older setup.")
                 }
             }
         }
@@ -415,8 +439,10 @@ public struct SettingsStore {
               let permissions = attrs[.posixPermissions] as? NSNumber else {
             throw SettingsError.invalid("Configuration must be a regular file.")
         }
+        // Saving never leaves the file readable by group or others; it holds people and IDs.
+        let privateMode = mode_t(permissions.intValue & 0o600)
         guard try Data(contentsOf: config) == document.original else { throw SettingsError.conflict }
-        let temporary = try writeTemporary(candidate, directory: config.deletingLastPathComponent(), mode: mode_t(permissions.intValue & 0o777))
+        let temporary = try writeTemporary(candidate, directory: config.deletingLastPathComponent(), mode: privateMode)
         defer { try? FileManager.default.removeItem(at: temporary) }
         guard try validateBackend(temporary) else { throw SettingsError.validation }
         guard try Data(contentsOf: temporary) == candidate else { throw SettingsError.validation }
@@ -432,7 +458,7 @@ public struct SettingsStore {
                 guard try Data(contentsOf: config) == candidate else {
                     throw SettingsError.rollbackFailed("Watcher failed to restart; configuration changed externally, so automatic rollback was refused. The backup remains available.")
                 }
-                let rollback = try writeTemporary(document.original, directory: config.deletingLastPathComponent(), mode: mode_t(permissions.intValue & 0o777))
+                let rollback = try writeTemporary(document.original, directory: config.deletingLastPathComponent(), mode: privateMode)
                 defer { try? FileManager.default.removeItem(at: rollback) }
                 try replace(rollback, config)
                 try restart()

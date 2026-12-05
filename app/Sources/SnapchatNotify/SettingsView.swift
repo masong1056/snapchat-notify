@@ -19,7 +19,7 @@ struct MonitoringControls: View {
             }
         }
         .buttonStyle(VioletButtonStyle())
-        .disabled(model.busy || model.fixtureMode || model.migrationBlocked)
+        .disabled(model.busy || model.fixtureMode || model.migrationBlocked || model.checkout == nil)
         .alert("Stop monitoring?", isPresented: $stopConfirmation) {
             Button("Stop monitoring", role: .destructive) { Task { await model.runControl("stop") } }
             Button("Cancel", role: .cancel) {}
@@ -45,18 +45,18 @@ struct MonitoringControls: View {
 struct MenuMonitoringControls: View {
     @EnvironmentObject private var model: AppModel
     var body: some View {
-        Button("Start") { Task { await model.runControl("start") } }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)
+        Button("Start") { Task { await model.runControl("start") } }.disabled(model.busy || model.fixtureMode || model.migrationBlocked || model.checkout == nil)
         Button("Stop…") {
             if confirm("Stop monitoring?", "Monitoring will stop for now and activity may be missed. It resumes when you start it or sign in to this Mac again.", "Stop") {
                 Task { await model.runControl("stop") }
             }
-        }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)
+        }.disabled(model.busy || model.fixtureMode || model.migrationBlocked || model.checkout == nil)
         Button("Restart…") {
             if confirm("Restart monitoring?", "Monitoring and the browser will restart; activity during the interruption may be missed.", "Restart") {
                 Task { await model.runControl("restart") }
             }
-        }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)
-        Button("Open Snapchat Web") { Task { await model.runControl("open") } }.disabled(model.busy || model.fixtureMode || model.migrationBlocked)
+        }.disabled(model.busy || model.fixtureMode || model.migrationBlocked || model.checkout == nil)
+        Button("Open Snapchat Web") { Task { await model.runControl("open") } }.disabled(model.busy || model.fixtureMode || model.migrationBlocked || model.checkout == nil)
     }
 
     private func confirm(_ title: String, _ detail: String, _ action: String) -> Bool {
@@ -79,21 +79,30 @@ struct SettingsView: View {
     @State private var showReview = false
     @State private var confirmReload = false
     @State private var addHandle = ""
-    @State private var manualUUID = ""
-    @State private var manualName = ""
     @State private var confirmingPerson: Int?
     @State private var personToAdd: WatchedTarget?
+    @State private var shortcutAmbiguous = false
+    @State private var shortcutLoading = false
 
     var body: some View {
       GeometryReader { geometry in
         ScrollView {
           VStack(alignment: .leading, spacing: 12) {
             Text("Settings").font(.largeTitle.bold())
-            Text(mode == .simple ?
-                 "Changes take effect only after you review and apply them. Monitoring briefly restarts, so activity may be missed." :
-                 "Nothing is changed until you review and apply. Applying restarts only the watcher; events may be missed during the gap.")
+            Text("Choose what happens when someone you watch is active. Review changes before saving; monitoring briefly restarts.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let error { Text(mode == .simple ? "Settings need attention. Review the details in Advanced." : error).foregroundStyle(.red) }
+            if let draft {
+                AppSurface {
+                    HStack {
+                        Label("Your setup", systemImage: "slider.horizontal.3")
+                            .font(.headline)
+                        Spacer()
+                        Text("\(draft.targets.filter { $0.enabled && $0.confirmed }.count) people selected\(document.map { $0.initial.targets != draft.targets } == true ? " (unsaved)" : "")")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let error { Text(error).foregroundStyle(.red) }
             if let reviewMessage { Text(reviewMessage).foregroundStyle(.secondary) }
             if let message = model.operationMessage {
                 Text(mode == .simple ? (model.operationNeedsAttention ? "The last action needs attention." : "Check the current status for the last request.") : message)
@@ -108,6 +117,7 @@ struct SettingsView: View {
             if let document, draft != nil {
                 Form {
                     SettingsFields(draft: Binding(get: { draft! }, set: { draft = $0 }),
+                                   shortcutAmbiguous: $shortcutAmbiguous, shortcutLoading: $shortcutLoading, original: document.initial,
                                    mode: mode, contentWidth: geometry.size.width)
                     Section("Watched people") {
                         Text(mode == .simple ?
@@ -157,18 +167,6 @@ struct SettingsView: View {
                                     confirmed: true, handle: contact.handle)
                             }
                         }.disabled(addHandle.isEmpty || draft!.targets.count >= 10)
-                        if mode == .advanced {
-                            TextField("Target UUID candidate", text: $manualUUID)
-                            TextField("Name (optional)", text: $manualName)
-                            Button("Add UUID candidate") {
-                                personToAdd = WatchedTarget(uuid: manualUUID.trimmingCharacters(in: .whitespacesAndNewlines),
-                                    displayName: manualName.trimmingCharacters(in: .whitespacesAndNewlines), confirmed: true)
-                            }.disabled(UUID(uuidString: manualUUID.trimmingCharacters(in: .whitespacesAndNewlines)) == nil || draft!.targets.count >= 10)
-                            Text("Confirm the candidate belongs to the intended conversation before applying.")
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: max(0, geometry.size.width - 180), alignment: .leading)
-                        }
                         if draft!.targets != document.initial.targets {
                             Text("Changes to watched people are not applied yet.").foregroundStyle(.orange)
                             Button("Discard people changes") { draft!.targets = document.initial.targets }
@@ -191,16 +189,26 @@ struct SettingsView: View {
                             reviewMessage = changes.isEmpty ? "No changes to review." : nil
                             showReview = !changes.isEmpty
                         } catch { reviewMessage = nil; self.error = error.localizedDescription }
-                    }
+                    }.buttonStyle(VioletButtonStyle(primary: true))
+                    .disabled((shortcutAmbiguous || shortcutLoading) &&
+                        (draft!.shortcut != document.initial.shortcut ||
+                         draft!.triggerEnabled != document.initial.triggerEnabled ||
+                         draft!.triggerDryRun != document.initial.triggerDryRun ||
+                         draft!.script != document.initial.script))
                 }.disabled(model.busy || model.contactsLoading || model.migrationBlocked)
             } else {
-                if error == nil { Text("Settings are unavailable until a checkout is selected.").foregroundStyle(.secondary) }
+                if error == nil {
+                    Text(mode == .simple ? "Settings are unavailable until a setup is selected." :
+                         "Settings are unavailable until a checkout is selected.").foregroundStyle(.secondary)
+                }
                 Button("Reload settings") { load() }.disabled(model.busy)
             }
+            UninstallSection()
           }.frame(width: geometry.size.width, alignment: .leading)
         }
       }
         .task(id: model.checkout) { load() }
+        .onChange(of: model.settingsRevision) { load() }
         .onChange(of: draft) {
             reviewMessage = nil
             if let document, let draft, let checkout = model.checkout {
@@ -230,8 +238,6 @@ struct SettingsView: View {
                 if let personToAdd { draft?.targets.append(personToAdd) }
                 personToAdd = nil
                 addHandle = ""
-                manualUUID = ""
-                manualName = ""
             }
             Button("Cancel", role: .cancel) { personToAdd = nil }
         } message: {
@@ -287,31 +293,45 @@ struct SettingsView: View {
     }
 
     private func personLabel(_ person: WatchedTarget, index: Int) -> String {
-        let name = person.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.isEmpty || name.range(of: #"(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"#, options: .regularExpression) != nil {
-            return "Unnamed person \(index + 1)"
-        }
-        return name
+        WatchedPeople.label(for: person, index: index)
     }
 }
 
 struct SettingsFields: View {
     @Binding var draft: SettingsDraft
+    @Binding var shortcutAmbiguous: Bool
+    @Binding var shortcutLoading: Bool
+    let original: SettingsDraft
     let mode: InterfaceMode
     let contentWidth: CGFloat
     private let choices = [("chat", "Chat"), ("snap", "Snap"), ("calling", "Calling"), ("missed_call", "Missed call")]
     private let shortcutFields = [("sender", "Sender name"), ("activity", "Type of activity"), ("time", "Time")]
     var body: some View {
-        Section(mode == .simple ? "Automatic actions" : "Automation trigger") {
-            if mode == .advanced {
-                Toggle("Enabled", isOn: $draft.triggerEnabled)
-                Toggle("Dry run", isOn: $draft.triggerDryRun)
-            } else if !draft.triggerEnabled || draft.triggerDryRun || !draft.script.isEmpty {
-                Text("Automatic actions are \(draft.triggerEnabled ? "on" : "off")\(draft.triggerDryRun ? "; test mode is on" : "")\(draft.script.isEmpty ? "" : "; a script is configured"). Change these in Advanced.")
+        Section("Your Shortcut") {
+            Text("Your Shortcut runs when matching activity is detected from someone you watch. Choose a Shortcut to turn this on.")
+                .foregroundStyle(.secondary)
+            ShortcutPicker(name: Binding(get: { draft.shortcut }, set: { ShortcutAction.select($0, in: &draft) }),
+                           ambiguous: $shortcutAmbiguous, loading: $shortcutLoading)
+            if !original.script.isEmpty {
+                Text("An older setup has a script. It stays as configured unless you choose a Shortcut; choosing one replaces the script.")
                     .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
+                if let warning = ScriptSafety.warning(for: draft.script) {
+                    Text(warning).foregroundStyle(.orange)
+                }
             }
+            if !draft.shortcut.isEmpty && (!draft.triggerEnabled || draft.triggerDryRun) {
+                Text("This older setup does not run the Shortcut yet. Turn it on to run it for real.")
+                    .foregroundStyle(.orange)
+                Button("Turn on Shortcut") { ShortcutAction.select(draft.shortcut, in: &draft) }
+            } else {
+                Text(draft.shortcut.isEmpty ? "No Shortcut selected." :
+                     draft.targets.contains(where: { $0.enabled && $0.confirmed }) ?
+                     "Shortcut is on for matching activity." :
+                     "Shortcut is on; it will wait until a person is selected and confirmed.")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        Section("Activity to watch") {
             ForEach(choices, id: \.0) { type, label in
                 Toggle(label, isOn: Binding(get: { draft.eventTypes.contains(type) }, set: { enabled in
                     if enabled && !draft.eventTypes.contains(type) { draft.eventTypes.append(type) }
@@ -325,9 +345,7 @@ struct SettingsFields: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
             }
-            TextField("Shortcut name", text: $draft.shortcut)
             if mode == .advanced {
-                TextField("Script path (absolute)", text: $draft.script)
                 TextField("Cooldown (seconds)", text: $draft.triggerCooldown)
                 TextField("Timeout (seconds)", text: $draft.triggerTimeout)
             }
@@ -348,7 +366,9 @@ struct SettingsFields: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
             if !draft.shortcutInputFields.isEmpty {
-                Text("If monitoring is already installed, use Preview runtime update in Advanced Diagnostics before applying.")
+                Text(mode == .simple ?
+                     "If you're updating an existing setup, review its update in Advanced before applying." :
+                     "If monitoring is already installed, use Preview runtime update in Advanced Diagnostics before applying.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
@@ -373,10 +393,6 @@ struct SettingsFields: View {
         if mode == .advanced {
             Section("Monitoring alerts") {
                 TextField("Gap threshold (seconds)", text: $draft.gap)
-                Toggle("Alerts enabled", isOn: $draft.alertsEnabled)
-                Toggle("Alerts dry run", isOn: $draft.alertsDryRun)
-                TextField("Alert cooldown (seconds)", text: $draft.alertsCooldown)
-                TextField("Alert timeout (seconds)", text: $draft.alertsTimeout)
             }
         }
     }

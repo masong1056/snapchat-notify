@@ -76,6 +76,10 @@ public enum Agent: String, CaseIterable {
     case chrome = "com.snapchat-notify.chrome", watcher = "com.snapchat-notify.watcher"
 }
 
+enum ManagedChromeArguments {
+    static let firstRunFlags = ["--no-first-run", "--no-default-browser-check"]
+}
+
 public protocol AgentClient {
     func installed(_ agent: Agent) throws -> Bool
     func loaded(_ agent: Agent) throws -> Bool
@@ -142,25 +146,42 @@ public struct LaunchctlClient: AgentClient {
     public func installed(_ agent: Agent) throws -> Bool { try ownedData(agent) != nil }
     public func verifyExecution() throws {
         guard isManaged else { return }
+        var metadata = stat()
+        let removal = home.appendingPathComponent("Library/Application Support/SnapchatNotify-uninstall.json")
+        if lstat(removal.path, &metadata) == 0 || errno != ENOENT {
+            throw ControlError.unavailable("App data removal is in progress; monitoring cannot be started.")
+        }
+        _ = try chromeProfilePath()
+    }
+    public func chromeProfilePath() throws -> String {
+        let legacy = home.appendingPathComponent("SnapChrome").path
+        guard isManaged else { return legacy }
         _ = try nodePath()
         let manifestData = try Data(contentsOf: checkout.appendingPathComponent("runtime/manifest.json"))
         let manifestHash = SHA256.hash(data: manifestData).map { String(format: "%02x", $0) }.joined()
+        let managed = checkout.appendingPathComponent("chrome-profile").path
         guard let data = try ownedData(.chrome),
               let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
               plist["Label"] as? String == Agent.chrome.rawValue,
-              let args = plist["ProgramArguments"] as? [String],
-              args == [checkout.appendingPathComponent("runtime/node").path,
+              let args = plist["ProgramArguments"] as? [String], [9, 11].contains(args.count),
+              let profile = [legacy, managed].first(where: { args[7] == "--user-data-dir=\($0)" }),
+              let environment = plist["EnvironmentVariables"] as? [String: String] else {
+            throw ControlError.unavailable("Managed Chrome agent arguments could not be verified.")
+        }
+        let previous = [checkout.appendingPathComponent("runtime/node").path,
                        helperDirectory.appendingPathComponent("agent-runner.js").path,
                        checkout.appendingPathComponent("helper/data/agent-logs/chrome").path, "quiet",
                        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
                        "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222",
-                       "--user-data-dir=\(home.appendingPathComponent("SnapChrome").path)", "https://www.snapchat.com/web"],
-              let environment = plist["EnvironmentVariables"] as? [String: String],
+                       "--user-data-dir=\(profile)", "https://www.snapchat.com/web"]
+        let current = Array(previous.dropLast()) + ManagedChromeArguments.firstRunFlags + ["https://www.snapchat.com/web"]
+        guard (args == previous || (profile == managed && args == current)),
               environment == ["HOME": home.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
                               "SNAP_HOME": checkout.appendingPathComponent("helper").path,
                               "SNAP_RUNTIME_SHA256": manifestHash] else {
             throw ControlError.unavailable("Managed Chrome agent arguments could not be verified.")
         }
+        return profile
     }
     public func nodePath() throws -> String {
         guard let data = try ownedData(.watcher) else {

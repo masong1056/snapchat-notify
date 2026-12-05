@@ -70,6 +70,7 @@ public struct Status {
     public let gapReason: String
     public let diagnostics: [String]
     public var targetCount: Int? = nil
+    public var setupReady: Bool = false
 }
 
 public func parseDate(_ value: String) -> Date? {
@@ -234,23 +235,27 @@ public func classify(state: MonitorState?, running: Availability, agents: AgentS
         page = Signal(.unknown, "Page attachment cannot currently be verified")
     }
 
-    let overall: Signal
-    if running == .unavailable { overall = Signal(.down, "Watcher is not running") }
-    else if running == .unknown || state == nil || threshold == nil || future || targetConfigured == nil {
-        overall = Signal(.unknown, "Insufficient evidence to assess monitoring")
-    } else if stale {
-        if let threshold, let gap, gap >= Double(threshold) {
-            overall = Signal(.down, "Watcher heartbeat is stale")
-        } else { overall = Signal(.degraded, "Watcher heartbeat is stale") }
-    } else if state?.state == "down" {
-        overall = Signal(.down, "The watcher reports a monitoring gap")
-    } else if state?.state == "degraded" || endpoint == .unavailable || recovery.level == .degraded || targetConfigured == false {
-        overall = Signal(.degraded, "Monitoring or automatic recovery needs attention")
-    } else if endpoint == .unknown || recovery.level == .unknown {
-        overall = Signal(.unknown, "A required component could not be verified")
-    } else {
-        overall = Signal(.healthy, "Recent watcher and endpoint checks; delivery is unverified")
+    func overallSignal(target: Bool?) -> Signal {
+        if running == .unavailable { return Signal(.down, "Watcher is not running") }
+        if running == .unknown || state == nil || threshold == nil || future || target == nil {
+            return Signal(.unknown, "Insufficient evidence to assess monitoring")
+        }
+        if stale {
+            if let threshold, let gap, gap >= Double(threshold) {
+                return Signal(.down, "Watcher heartbeat is stale")
+            }
+            return Signal(.degraded, "Watcher heartbeat is stale")
+        }
+        if state?.state == "down" { return Signal(.down, "The watcher reports a monitoring gap") }
+        if state?.state == "degraded" || endpoint == .unavailable || recovery.level == .degraded || target == false {
+            return Signal(.degraded, "Monitoring or automatic recovery needs attention")
+        }
+        if endpoint == .unknown || recovery.level == .unknown {
+            return Signal(.unknown, "A required component could not be verified")
+        }
+        return Signal(.healthy, "Recent watcher and endpoint checks; delivery is unverified")
     }
+    let overall = overallSignal(target: targetConfigured)
     let reason: String
     if running == .unavailable { reason = "Watcher stopped" }
     else if stale { reason = "Watcher heartbeat is stale" }
@@ -265,8 +270,10 @@ public func classify(state: MonitorState?, running: Availability, agents: AgentS
         default: reason = "Unknown"
         }
     }
-    return Status(overall: overall, watcher: watcher, chrome: chrome, page: page, recovery: recovery, agents: agents,
-                  targetConfigured: targetConfigured, updatedAt: updated, lastHealthyAt: lastHealthy,
-                  gapStartedAt: start, gapDuration: gap, lastGapDuration: lastGap,
-                  gapReason: reason, diagnostics: diagnostics)
+    var status = Status(overall: overall, watcher: watcher, chrome: chrome, page: page, recovery: recovery, agents: agents,
+                        targetConfigured: targetConfigured, updatedAt: updated, lastHealthyAt: lastHealthy,
+                        gapStartedAt: start, gapDuration: gap, lastGapDuration: lastGap,
+                        gapReason: reason, diagnostics: diagnostics)
+    status.setupReady = overallSignal(target: targetConfigured == false ? true : targetConfigured).level == .healthy
+    return status
 }

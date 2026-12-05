@@ -2,6 +2,24 @@ import XCTest
 @testable import SnapCore
 
 final class SettingsTests: XCTestCase {
+    func testRedactedExportExcludesPersonalFieldsAndUnrecognizedValues() throws {
+        let (_, store) = try fixture()
+        var draft = try store.load().initial
+        draft.shortcut = "private-shortcut"
+        draft.script = "/private/script"
+        draft.targets = [WatchedTarget(uuid: "11111111-1111-4111-8111-111111111111", displayName: "Private Person", confirmed: true)]
+        draft.eventTypes = ["snap", "private-string"]
+        draft.shortcutInputFields = ["sender", "private-field"]
+        let result = try SettingsExport.redacted(draft)
+        let text = try XCTUnwrap(String(data: result, encoding: .utf8))
+        for secret in ["Private Person", "11111111", "private-shortcut", "/private/script", "private-string", "private-field"] {
+            XCTAssertFalse(text.contains(secret))
+        }
+        let exported = try XCTUnwrap(JSONSerialization.jsonObject(with: result) as? [String: Any])
+        XCTAssertEqual(exported["activityTypes"] as? [String], ["snap"])
+        XCTAssertEqual(exported["shortcutInputFields"] as? [String], ["sender"])
+    }
+
     func testRealBackendValidatorOnTemporaryCandidates() throws {
         let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":")
         guard let node = paths.map({ "\($0)/node" }).first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
@@ -87,6 +105,102 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(try ConfigDocument(data: document.encoded(draft)).initial.shortcutInputFields, draft.shortcutInputFields)
         draft.shortcutInputFields = ["body"]
         XCTAssertThrowsError(try document.reviewChanges(draft))
+    }
+
+    func testGuidedShortcutUsesRealSettingsValidation() throws {
+        let empty = try ConfigDocument(data: Data(#"{"targets":[]}"#.utf8))
+        let savedForLater = try GuidedSetupShortcut.draft(document: empty, name: "  Notify  ", freshSetup: true)
+        XCTAssertEqual(savedForLater.shortcut, "Notify")
+        XCTAssertTrue(savedForLater.triggerEnabled)
+        XCTAssertFalse(savedForLater.triggerDryRun)
+        let roundTrip = try ConfigDocument(data: empty.encoded(savedForLater))
+        XCTAssertEqual(roundTrip.initial.shortcut, "Notify")
+        XCTAssertTrue(roundTrip.initial.triggerEnabled)
+        XCTAssertFalse(roundTrip.initial.triggerDryRun)
+
+        let person = try ConfigDocument(data: Data(#"{"targets":[{"uuid":"11111111-1111-4111-8111-111111111111","displayName":"Test","confirmed":true}]}"#.utf8))
+        let active = try GuidedSetupShortcut.draft(document: person, name: "Notify", freshSetup: true)
+        XCTAssertTrue(active.triggerEnabled)
+        XCTAssertFalse(active.triggerDryRun)
+        XCTAssertTrue(try ConfigDocument(data: person.encoded(active)).initial.triggerEnabled)
+        let unconfirmed = try ConfigDocument(data: Data(#"{"targets":[{"uuid":"11111111-1111-4111-8111-111111111111","confirmed":false}]}"#.utf8))
+        XCTAssertTrue(try GuidedSetupShortcut.draft(document: unconfirmed, name: "Notify", freshSetup: true).triggerEnabled)
+        let disabled = try ConfigDocument(data: Data(#"{"targets":[{"uuid":"11111111-1111-4111-8111-111111111111","confirmed":true,"enabled":false}]}"#.utf8))
+        XCTAssertTrue(try GuidedSetupShortcut.draft(document: disabled, name: "Notify", freshSetup: true).triggerEnabled)
+
+        let old = try ConfigDocument(data: Data(#"{"targets":[],"trigger":{"enabled":false,"dryRun":true,"script":"/tmp/action.sh"}}"#.utf8))
+        let switched = try GuidedSetupShortcut.draft(document: old, name: "Other", freshSetup: false)
+        XCTAssertTrue(switched.triggerEnabled)
+        XCTAssertFalse(switched.triggerDryRun)
+        XCTAssertEqual(switched.script, "")
+        let oldActive = try ConfigDocument(data: Data(#"{"targets":[{"uuid":"11111111-1111-4111-8111-111111111111","confirmed":true}],"trigger":{"enabled":true,"dryRun":false,"script":"/tmp/action.sh"}}"#.utf8))
+        let switchedActive = try GuidedSetupShortcut.draft(document: oldActive, name: "Other", freshSetup: false)
+        XCTAssertTrue(switchedActive.triggerEnabled)
+        XCTAssertFalse(switchedActive.triggerDryRun)
+        XCTAssertEqual(switchedActive.script, "")
+        XCTAssertThrowsError(try GuidedSetupShortcut.draft(document: old, name: "Other", freshSetup: true))
+        XCTAssertThrowsError(try GuidedSetupShortcut.draft(document: empty, name: " ", freshSetup: true))
+        XCTAssertThrowsError(try GuidedSetupShortcut.draft(document: empty, name: "Bad\nName", freshSetup: true))
+    }
+
+    func testGuidedShortcutAppliesThroughBackendValidation() throws {
+        let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":")
+        guard let node = paths.map({ "\($0)/node" }).first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            throw XCTSkip("Node is not available on PATH")
+        }
+        let checkout = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let (_, store) = try fixture()
+        for config in [#"{"targets":[]}"#, #"{"targets":[{"uuid":"11111111-1111-4111-8111-111111111111","confirmed":true}]}"#] {
+            try Data(config.utf8).write(to: store.config)
+            let document = try store.load()
+            let draft = try GuidedSetupShortcut.draft(document: document, name: "Fixture", freshSetup: true)
+            var restarted = false
+            try store.apply(document: document, draft: draft,
+                validateBackend: { try BackendValidator().validate(node: node, checkout: checkout, candidate: $0) },
+                restart: { restarted = true })
+            XCTAssertTrue(restarted)
+            XCTAssertEqual(try store.load().initial.shortcut, "Fixture")
+            XCTAssertTrue(try store.load().initial.triggerEnabled)
+            XCTAssertFalse(try store.load().initial.triggerDryRun)
+        }
+    }
+
+    func testShortcutSelectionReplacesLegacyActionOnlyWhenExplicitlyChosen() throws {
+        let document = try ConfigDocument(data: Data(#"{"targets":[],"trigger":{"enabled":true,"dryRun":true,"script":"/tmp/action.sh"},"monitor":{"alerts":{"enabled":true,"dryRun":false,"cooldownSeconds":42,"timeoutSeconds":8}}}"#.utf8))
+        var untouched = document.initial
+        untouched.gap = "55"
+        let preserved = try ConfigDocument(data: document.encoded(untouched)).initial
+        XCTAssertTrue(preserved.triggerDryRun)
+        XCTAssertEqual(preserved.script, "/tmp/action.sh")
+        XCTAssertTrue(preserved.alertsEnabled)
+        XCTAssertFalse(preserved.alertsDryRun)
+        XCTAssertEqual(preserved.alertsCooldown, "42")
+        XCTAssertEqual(preserved.alertsTimeout, "8")
+        ShortcutAction.select("Fixture", in: &untouched)
+        let selected = try ConfigDocument(data: document.encoded(untouched)).initial
+        XCTAssertEqual(selected.shortcut, "Fixture")
+        XCTAssertTrue(selected.triggerEnabled)
+        XCTAssertFalse(selected.triggerDryRun)
+        XCTAssertTrue(selected.script.isEmpty)
+        XCTAssertTrue(selected.alertsEnabled)
+        XCTAssertEqual(selected.alertsCooldown, "42")
+        ShortcutAction.select("", in: &untouched)
+        XCTAssertFalse(untouched.triggerEnabled)
+        XCTAssertFalse(untouched.triggerDryRun)
+    }
+
+    func testEnablingShortcutRequiresLegacyPersonConfirmation() throws {
+        let legacy = try ConfigDocument(data: Data(#"{"targetUuid":"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa","trigger":{"enabled":false}}"#.utf8))
+        var draft = legacy.initial
+        ShortcutAction.select("Fixture", in: &draft)
+        XCTAssertThrowsError(try legacy.reviewChanges(draft)) {
+            XCTAssertTrue($0.localizedDescription.contains("Confirm a person"))
+        }
+        let multi = try ConfigDocument(data: Data(#"{"targets":[]}"#.utf8))
+        draft = multi.initial
+        draft.triggerEnabled = true
+        XCTAssertThrowsError(try multi.reviewChanges(draft))
     }
 
     func testMultiTargetMigrationPreservesLegacyUntilPeopleChange() throws {
@@ -175,6 +289,46 @@ final class SettingsTests: XCTestCase {
         let permissions = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: store.config.path)[.posixPermissions] as? NSNumber)
         XCTAssertEqual(permissions.intValue & 0o777, 0o600)
         XCTAssertThrowsError(try store.apply(document: doc, draft: draft, validateBackend: { _ in true }, restart: {}))
+    }
+
+    func testApplyTightensGroupAndWorldReadableConfig() throws {
+        let (_, store) = try fixture()
+        try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111"}"#.utf8).write(to: store.config)
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: store.config.path)
+        let doc = try store.load()
+        var draft = doc.initial
+        draft.gap = "61"
+        try store.apply(document: doc, draft: draft, validateBackend: { _ in true }, restart: {})
+        var mode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: store.config.path)[.posixPermissions] as? NSNumber)
+        XCTAssertEqual(mode.intValue & 0o777, 0o600)
+        try FileManager.default.setAttributes([.posixPermissions: 0o666], ofItemAtPath: store.config.path)
+        let again = try store.load()
+        var second = again.initial
+        second.gap = "62"
+        var attempts = 0
+        XCTAssertThrowsError(try store.apply(document: again, draft: second, validateBackend: { _ in true },
+                        restart: { attempts += 1; if attempts == 1 { throw ControlError.failed("restart") } }))
+        mode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: store.config.path)[.posixPermissions] as? NSNumber)
+        XCTAssertEqual(mode.intValue & 0o777, 0o600)
+    }
+
+    func testScriptSafetyWarnsOnlyForChangeableOrMissingScripts() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("snap-script-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("action.sh")
+        try Data("#!/bin/sh\n".utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        XCTAssertNil(ScriptSafety.warning(for: script.path))
+        XCTAssertNil(ScriptSafety.warning(for: ""))
+        try FileManager.default.setAttributes([.posixPermissions: 0o722], ofItemAtPath: script.path)
+        let warning = try XCTUnwrap(ScriptSafety.warning(for: script.path))
+        XCTAssertFalse(warning.contains(script.path))
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: dir.path)
+        XCTAssertNotNil(ScriptSafety.warning(for: script.path))
+        XCTAssertNotNil(ScriptSafety.warning(for: dir.appendingPathComponent("missing.sh").path))
+        XCTAssertNotNil(ScriptSafety.warning(for: script.path, uid: getuid() &+ 1234))
     }
 
     func testBackendRejectionAndRestartFailureRollback() throws {

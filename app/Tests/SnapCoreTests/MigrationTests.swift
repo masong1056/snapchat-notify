@@ -1,6 +1,7 @@
 import XCTest
 import CryptoKit
 import CSQLite
+import Darwin
 @testable import SnapCore
 
 private final class MigrationRunner: CommandRunning {
@@ -107,6 +108,533 @@ final class MigrationTests: XCTestCase {
         try Data("tampered".utf8).write(to: service.destination.appendingPathComponent("runtime/helper/cli.js"))
         XCTAssertThrowsError(try client.verifyExecution())
         XCTAssertNoThrow(try AgentController(client: client, verifyWatcher: {}).stop())
+    }
+    func testManagedChromeProfileRequiresOwnedExactDefinition() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        let client = LaunchctlClient(checkout: migration.destination, home: f.home, runner: f.runner)
+        XCTAssertEqual(try client.chromeProfilePath(), f.home.appendingPathComponent("SnapChrome").path)
+
+        let chrome = f.home.appendingPathComponent("Library/LaunchAgents/\(Agent.chrome.rawValue).plist")
+        let manifest = migration.destination.appendingPathComponent("helper/data/agents.json")
+        let originalPlist = try Data(contentsOf: chrome)
+        let originalManifest = try Data(contentsOf: manifest)
+        func replaceProfile(_ path: String, updateOwnership: Bool) throws {
+            var object = try XCTUnwrap(PropertyListSerialization.propertyList(from: originalPlist, format: nil) as? [String: Any])
+            var arguments = try XCTUnwrap(object["ProgramArguments"] as? [String])
+            arguments[7] = "--user-data-dir=\(path)"
+            object["ProgramArguments"] = arguments
+            let data = try PropertyListSerialization.data(fromPropertyList: object, format: .xml, options: 0)
+            try data.write(to: chrome)
+            if updateOwnership {
+                var ownership = try XCTUnwrap(JSONSerialization.jsonObject(with: originalManifest) as? [String: Any])
+                var items = try XCTUnwrap(ownership["items"] as? [[String: String]])
+                let index = try XCTUnwrap(items.firstIndex { $0["label"] == Agent.chrome.rawValue })
+                items[index]["hash"] = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+                ownership["items"] = items
+                try JSONSerialization.data(withJSONObject: ownership).write(to: manifest)
+            }
+        }
+        let managed = migration.destination.appendingPathComponent("chrome-profile").path
+        try replaceProfile(managed, updateOwnership: false)
+        XCTAssertThrowsError(try client.chromeProfilePath())
+        try replaceProfile(managed, updateOwnership: true)
+        XCTAssertEqual(try client.chromeProfilePath(), managed)
+        try replaceProfile(f.home.appendingPathComponent("elsewhere").path, updateOwnership: true)
+        XCTAssertThrowsError(try client.chromeProfilePath())
+    }
+    func testProfileSwitchWaitsForSignInAndRetainsLegacyProfile() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let legacy = f.home.appendingPathComponent("SnapChrome")
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: false)
+        let marker = legacy.appendingPathComponent("keep")
+        try Data("keep".utf8).write(to: marker)
+        var healthy = true
+        let profiles = ProfileSwitchService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in },
+            requireHealthy: { _ in if !healthy { throw MigrationError.refused("Not signed in") } },
+            verifyActiveChrome: { _ in })
+        try profiles.switchProfile()
+        XCTAssertEqual(try profiles.journal()?.state, "awaiting_sign_in")
+        let chrome = try Data(contentsOf: f.home.appendingPathComponent("Library/LaunchAgents/\(Agent.chrome.rawValue).plist"))
+        let definition = try XCTUnwrap(PropertyListSerialization.propertyList(from: chrome, format: nil) as? [String: Any])
+        let arguments = try XCTUnwrap(definition["ProgramArguments"] as? [String])
+        XCTAssertEqual(Array(arguments.suffix(3)), ["--no-first-run", "--no-default-browser-check", "https://www.snapchat.com/web"])
+        XCTAssertEqual(try LaunchctlClient(checkout: migration.destination, home: f.home, runner: f.runner).chromeProfilePath(),
+                       migration.destination.appendingPathComponent("chrome-profile").path)
+        XCTAssertEqual(try Data(contentsOf: marker), Data("keep".utf8))
+        healthy = false
+        XCTAssertThrowsError(try profiles.completeAfterSignIn())
+        XCTAssertEqual(try profiles.journal()?.state, "awaiting_sign_in")
+        healthy = true
+        try profiles.completeAfterSignIn()
+        XCTAssertEqual(try profiles.journal()?.state, "complete")
+    }
+
+    func testProfileSwitchRestoresOwnedAgentsAfterInterruption() throws {
+        for interruptedAt in ["stopped", "chrome", "ownership", "started"] {
+            let f = try fixture()
+            let migration = service(f)
+            try migration.migrate(source: f.source, bundled: f.bundle)
+            let oldChrome = try Data(contentsOf: f.home.appendingPathComponent("Library/LaunchAgents/\(Agent.chrome.rawValue).plist"))
+            let oldOwnership = try Data(contentsOf: migration.destination.appendingPathComponent("helper/data/agents.json"))
+            let profiles = ProfileSwitchService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+                verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, requireHealthy: { _ in }, verifyActiveChrome: { _ in },
+                checkpoint: { if $0 == interruptedAt { throw MigrationError.failed("fixture interruption") } })
+            XCTAssertThrowsError(try profiles.switchProfile(), interruptedAt)
+            XCTAssertEqual(try profiles.journal()?.state, "rolled_back", interruptedAt)
+            XCTAssertEqual(try Data(contentsOf: f.home.appendingPathComponent("Library/LaunchAgents/\(Agent.chrome.rawValue).plist")), oldChrome)
+            XCTAssertEqual(try Data(contentsOf: migration.destination.appendingPathComponent("helper/data/agents.json")), oldOwnership)
+            XCTAssertNoThrow(try LaunchctlClient(checkout: migration.destination, home: f.home, runner: f.runner).verifyExecution())
+        }
+    }
+
+    func testProfileSwitchRefusesExistingDestinationAndTamperedRecovery() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        let profile = migration.destination.appendingPathComponent("chrome-profile")
+        try FileManager.default.createDirectory(at: profile, withIntermediateDirectories: false)
+        let normal = ProfileSwitchService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, requireHealthy: { _ in }, verifyActiveChrome: { _ in })
+        XCTAssertThrowsError(try normal.switchProfile())
+        XCTAssertNil(try normal.journal())
+        try FileManager.default.removeItem(at: profile)
+        try normal.switchProfile()
+        let chrome = f.home.appendingPathComponent("Library/LaunchAgents/\(Agent.chrome.rawValue).plist")
+        try Data("external change".utf8).write(to: chrome)
+        XCTAssertThrowsError(try normal.recover())
+        XCTAssertEqual(try Data(contentsOf: chrome), Data("external change".utf8))
+    }
+
+    func testProfileSwitchCanRestoreAfterSignInWithoutDeletingNewProfile() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        let profiles = ProfileSwitchService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, requireHealthy: { _ in }, verifyActiveChrome: { _ in })
+        try profiles.switchProfile()
+        let marker = migration.destination.appendingPathComponent("chrome-profile/keep")
+        try Data("keep".utf8).write(to: marker)
+        try profiles.recover()
+        XCTAssertEqual(try profiles.journal()?.state, "rolled_back")
+        XCTAssertEqual(try Data(contentsOf: marker), Data("keep".utf8))
+        XCTAssertEqual(try LaunchctlClient(checkout: migration.destination, home: f.home, runner: f.runner).chromeProfilePath(),
+                       f.home.appendingPathComponent("SnapChrome").path)
+    }
+    func testProfileSwitchRollsBackWhenNewChromeCannotBeVerified() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        let profiles = ProfileSwitchService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, requireHealthy: { _ in },
+            verifyActiveChrome: { _ in throw ControlError.unavailable("fixture") })
+        XCTAssertThrowsError(try profiles.switchProfile())
+        XCTAssertEqual(try profiles.journal()?.state, "rolled_back")
+        XCTAssertEqual(try LaunchctlClient(checkout: migration.destination, home: f.home, runner: f.runner).chromeProfilePath(),
+                       f.home.appendingPathComponent("SnapChrome").path)
+    }
+
+    func testFreshSetupCreatesPrivateOwnedAgentsAndWaitsForSignIn() throws {
+        let f = try fixture()
+        for agent in Agent.allCases {
+            try FileManager.default.removeItem(at: f.home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist"))
+        }
+        f.runner.loaded.removeAll()
+        var healthy = false
+        let setup = FreshSetupService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in },
+            requireHealthy: { _ in if !healthy { throw MigrationError.refused("Not signed in") } },
+            chromeAvailable: { true }, verifyActiveChrome: { _ in })
+        XCTAssertEqual(InstallationInspector(home: f.home, savedPath: nil, managedAdoptionApplied: false).inspect(), .fresh)
+        try setup.provision(bundled: f.bundle, savedPath: nil, managedAdoptionApplied: false)
+        XCTAssertEqual(try setup.journal()?.state, "awaiting_sign_in")
+        let fresh = try ConfigDocument(data: Data(contentsOf: setup.root.appendingPathComponent("helper/config.json")))
+        XCTAssertFalse(fresh.initial.triggerEnabled)
+        XCTAssertFalse(fresh.initial.triggerDryRun)
+        XCTAssertTrue(fresh.initial.shortcut.isEmpty)
+        let client = LaunchctlClient(checkout: setup.root, home: f.home, runner: f.runner)
+        XCTAssertEqual(try client.chromeProfilePath(), setup.root.appendingPathComponent("chrome-profile").path)
+        let chrome = try Data(contentsOf: f.home.appendingPathComponent("Library/LaunchAgents/\(Agent.chrome.rawValue).plist"))
+        let definition = try XCTUnwrap(PropertyListSerialization.propertyList(from: chrome, format: nil) as? [String: Any])
+        let arguments = try XCTUnwrap(definition["ProgramArguments"] as? [String])
+        XCTAssertEqual(Array(arguments.suffix(3)), ["--no-first-run", "--no-default-browser-check", "https://www.snapchat.com/web"])
+        for file in [setup.root.appendingPathComponent("helper/config.json"), setup.root.appendingPathComponent("helper/data/agents.json")] {
+            XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue, 0o600)
+        }
+        XCTAssertThrowsError(try setup.completeAfterSignIn())
+        healthy = true
+        try setup.completeAfterSignIn()
+        XCTAssertEqual(try setup.journal()?.state, "complete")
+        var changed = definition
+        var changedArguments = arguments
+        changedArguments[8] = "--enable-crash-reporter"
+        changed["ProgramArguments"] = changedArguments
+        let changedData = try PropertyListSerialization.data(fromPropertyList: changed, format: .xml, options: 0)
+        try changedData.write(to: f.home.appendingPathComponent("Library/LaunchAgents/\(Agent.chrome.rawValue).plist"))
+        let manifest = setup.root.appendingPathComponent("helper/data/agents.json")
+        var ownership = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: manifest)) as? [String: Any])
+        var items = try XCTUnwrap(ownership["items"] as? [[String: String]])
+        let index = try XCTUnwrap(items.firstIndex { $0["label"] == Agent.chrome.rawValue })
+        items[index]["hash"] = SHA256.hash(data: changedData).map { String(format: "%02x", $0) }.joined()
+        ownership["items"] = items
+        try JSONSerialization.data(withJSONObject: ownership).write(to: manifest)
+        XCTAssertThrowsError(try client.chromeProfilePath())
+        XCTAssertThrowsError(try setup.provision(bundled: f.bundle, savedPath: nil, managedAdoptionApplied: false))
+    }
+
+        func testManagedUninstallResumesAndLeavesExternalFilesUntouched() throws {
+            let f = try fixture()
+            for agent in Agent.allCases {
+                try FileManager.default.removeItem(at: f.home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist"))
+            }
+            f.runner.loaded.removeAll()
+            let setup = FreshSetupService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+                verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in },
+                requireHealthy: { _ in }, chromeAvailable: { true }, verifyActiveChrome: { _ in })
+            try setup.provision(bundled: f.bundle, savedPath: nil, managedAdoptionApplied: false)
+            try setup.completeAfterSignIn()
+            let outside = f.home.appendingPathComponent("keep")
+            try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+            try Data("keep".utf8).write(to: outside.appendingPathComponent("file"))
+            try FileManager.default.createSymbolicLink(at: setup.root.appendingPathComponent("chrome-profile/link"),
+                                                       withDestinationURL: outside)
+            var fail = true
+            let interrupted = ManagedUninstall(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+                verifyStopped: { _ in }, checkpoint: { step in
+                    if step == "removed-data" && fail { fail = false; throw ControlError.failed("fixture interruption") }
+                })
+            XCTAssertThrowsError(try interrupted.remove())
+            XCTAssertEqual(InstallationInspector(home: f.home, savedPath: nil, managedAdoptionApplied: false).inspect(), .recovery(.uninstall))
+            let resumed = ManagedUninstall(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] }, verifyStopped: { _ in })
+            let preserved = f.home.appendingPathComponent("preserved-root")
+            try FileManager.default.moveItem(at: setup.root, to: preserved)
+            try FileManager.default.createDirectory(at: setup.root, withIntermediateDirectories: false)
+            try Data("replacement".utf8).write(to: setup.root.appendingPathComponent("keep"))
+            XCTAssertThrowsError(try resumed.remove())
+            XCTAssertEqual(try Data(contentsOf: setup.root.appendingPathComponent("keep")), Data("replacement".utf8))
+            try FileManager.default.removeItem(at: setup.root)
+            try FileManager.default.moveItem(at: preserved, to: setup.root)
+            try resumed.remove()
+            try resumed.finish()
+            XCTAssertEqual(try Data(contentsOf: outside.appendingPathComponent("file")), Data("keep".utf8))
+            XCTAssertTrue(FileManager.default.fileExists(atPath: f.source.appendingPathComponent("helper/config.json").path))
+            XCTAssertEqual(InstallationInspector(home: f.home, savedPath: nil, managedAdoptionApplied: false).inspect(), .fresh)
+            for agent in Agent.allCases {
+                XCTAssertFalse(FileManager.default.fileExists(atPath: f.home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist").path))
+            }
+        }
+
+        func testManagedUninstallRefusesChangedAgentsAndResumesAfterFirstRemoval() throws {
+            let f = try fixture()
+            for agent in Agent.allCases {
+                try FileManager.default.removeItem(at: f.home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist"))
+            }
+            f.runner.loaded.removeAll()
+            let setup = FreshSetupService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+                verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in },
+                requireHealthy: { _ in }, chromeAvailable: { true }, verifyActiveChrome: { _ in })
+            try setup.provision(bundled: f.bundle, savedPath: nil, managedAdoptionApplied: false)
+            try setup.completeAfterSignIn()
+            let plist = f.home.appendingPathComponent("Library/LaunchAgents/\(Agent.chrome.rawValue).plist")
+            let original = try Data(contentsOf: plist)
+            try Data("changed".utf8).write(to: plist)
+            let service = ManagedUninstall(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] }, verifyStopped: { _ in })
+            XCTAssertThrowsError(try service.remove())
+            XCTAssertTrue(f.runner.loaded.contains(Agent.chrome.rawValue))
+            XCTAssertFalse(try service.hasPendingRemoval())
+            try original.write(to: plist)
+            var fail = true
+            let interrupted = ManagedUninstall(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+                verifyStopped: { _ in }, checkpoint: { step in
+                    if step == "removed-\(Agent.watcher.rawValue)" && fail {
+                        fail = false
+                        throw ControlError.failed("fixture interruption")
+                    }
+                })
+            XCTAssertThrowsError(try interrupted.remove())
+            XCTAssertTrue(try service.hasPendingRemoval())
+            XCTAssertThrowsError(try LaunchctlClient(checkout: setup.root, home: f.home, runner: f.runner).verifyExecution()) {
+                XCTAssertTrue($0.localizedDescription.contains("removal is in progress"))
+            }
+            let legacy = f.home.appendingPathComponent("SnapChrome")
+            try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: false)
+            try Data("legacy".utf8).write(to: legacy.appendingPathComponent("keep"))
+            try service.remove()
+            try service.finish()
+            XCTAssertEqual(try Data(contentsOf: legacy.appendingPathComponent("keep")), Data("legacy".utf8))
+            XCTAssertEqual(InstallationInspector(home: f.home, savedPath: nil, managedAdoptionApplied: false).inspect(), .uncertain)
+        }
+
+    func testManagedUninstallRefusesSymlinkedRootAndAgent() throws {
+        let f = try fixture()
+        for agent in Agent.allCases {
+            try FileManager.default.removeItem(at: f.home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist"))
+        }
+
+        f.runner.loaded.removeAll()
+        let setup = FreshSetupService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in },
+            requireHealthy: { _ in }, chromeAvailable: { true }, verifyActiveChrome: { _ in })
+        try setup.provision(bundled: f.bundle, savedPath: nil, managedAdoptionApplied: false)
+        try setup.completeAfterSignIn()
+        let moved = f.home.appendingPathComponent("preserved")
+        try FileManager.default.moveItem(at: setup.root, to: moved)
+        try FileManager.default.createSymbolicLink(at: setup.root, withDestinationURL: moved)
+        let uninstall = ManagedUninstall(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] }, verifyStopped: { _ in })
+        XCTAssertThrowsError(try uninstall.remove())
+        XCTAssertTrue(FileManager.default.fileExists(atPath: moved.appendingPathComponent("helper/config.json").path))
+        XCTAssertEqual(f.runner.loaded, Set(Agent.allCases.map(\.rawValue)))
+        try FileManager.default.removeItem(at: setup.root)
+        try FileManager.default.moveItem(at: moved, to: setup.root)
+        let agent = f.home.appendingPathComponent("Library/LaunchAgents/\(Agent.chrome.rawValue).plist")
+        let original = try Data(contentsOf: agent)
+        let external = f.home.appendingPathComponent("external.plist")
+        try original.write(to: external)
+        try FileManager.default.removeItem(at: agent)
+        try FileManager.default.createSymbolicLink(at: agent, withDestinationURL: external)
+        XCTAssertThrowsError(try uninstall.remove())
+        XCTAssertEqual(try Data(contentsOf: external), original)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: setup.root.appendingPathComponent("helper/config.json").path))
+        XCTAssertEqual(f.runner.loaded, Set(Agent.allCases.map(\.rawValue)))
+    }
+
+    func testManagedUninstallRefusesPendingSetupAndConcurrentUpdate() throws {
+        let f = try fixture()
+        for agent in Agent.allCases {
+            try FileManager.default.removeItem(at: f.home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist"))
+        }
+        f.runner.loaded.removeAll()
+        let setup = FreshSetupService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in },
+            requireHealthy: { _ in }, chromeAvailable: { true }, verifyActiveChrome: { _ in })
+        try setup.provision(bundled: f.bundle, savedPath: nil, managedAdoptionApplied: false)
+        let uninstall = ManagedUninstall(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] }, verifyStopped: { _ in })
+        XCTAssertThrowsError(try uninstall.remove())
+        XCTAssertFalse(try uninstall.hasPendingRemoval())
+        try setup.completeAfterSignIn()
+        let fd = open(setup.root.appendingPathComponent(".runtime-update.lock").path, O_RDWR | O_NOFOLLOW)
+        XCTAssertGreaterThanOrEqual(fd, 0)
+        XCTAssertEqual(flock(fd, LOCK_EX | LOCK_NB), 0)
+        XCTAssertThrowsError(try uninstall.remove())
+        XCTAssertFalse(try uninstall.hasPendingRemoval())
+        close(fd)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: setup.root.appendingPathComponent("helper/config.json").path))
+    }
+
+    func testFreshSetupRealReadinessRetriesAndUnblocksRuntimePreview() throws {
+        let f = try fixture()
+        for agent in Agent.allCases {
+            try FileManager.default.removeItem(at: f.home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist"))
+        }
+        f.runner.loaded.removeAll()
+        let next = try updatedBundle(f)
+        let now = parseDate("2026-11-29T08:00:00.000Z")!
+        var clock = now
+        var listenerVerified = false
+        let checks = LiveMigrationChecks(home: f.home, runner: f.runner)
+        let setup = FreshSetupService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in },
+            requireHealthy: { root in
+                let client = LaunchctlClient(checkout: root, home: f.home, runner: f.runner)
+                try LiveMigrationChecks.waitForSetupReadiness(read: {
+                    StateReader().read(checkout: root,
+                        agents: AgentStates(chrome: try client.loaded(.chrome) ? .available : .unavailable,
+                                            watcher: try client.loaded(.watcher) ? .available : .unavailable),
+                        endpoint: .available, now: now, pidCheck: { _ in .available })
+                }, verify: {
+                    guard try client.installed(.chrome), try client.loaded(.chrome),
+                          try client.chromeProfilePath() == root.appendingPathComponent("chrome-profile").path,
+                          listenerVerified else { throw ControlError.unavailable("Fixture listener ownership failure.") }
+                }, timeout: 2, now: { clock }, sleep: { clock = clock.addingTimeInterval($0) })
+            }, chromeAvailable: { true }, verifyActiveChrome: { _ in })
+        try setup.provision(bundled: f.bundle, savedPath: nil, managedAdoptionApplied: false)
+        let data = setup.root.appendingPathComponent("helper/data")
+        try FileManager.default.copyItem(at: f.source.appendingPathComponent("helper/data/history.sqlite"),
+                                         to: data.appendingPathComponent("history.sqlite"))
+        try Data(#"{"pid":1234}"#.utf8).write(to: data.appendingPathComponent("watch.lock"))
+        func writeMonitor(ready: Bool) throws {
+            let state: [String: Any] = [
+                "version": 1, "state": ready ? "healthy" : "degraded",
+                "reason": ready ? "none" : "page-unattached",
+                "updated_at": "2026-11-29T08:00:00.000Z", "last_healthy_at": NSNull(),
+                "gap_started_at": ready ? NSNull() : "2026-11-29T07:59:59.000Z" as Any,
+                "last_gap_duration_ms": NSNull(), "down_reported": false,
+                "last_alert": ["down": 0, "recovered": 0]
+            ]
+            try JSONSerialization.data(withJSONObject: state).write(to: data.appendingPathComponent("monitor-state.json"))
+        }
+        let update = checks.runtimeUpdateService()
+        XCTAssertThrowsError(try update.preview(bundled: next)) {
+            XCTAssertTrue($0.localizedDescription.contains("Finish the first setup"))
+        }
+        try writeMonitor(ready: false)
+        XCTAssertThrowsError(try setup.completeAfterSignIn()) {
+            XCTAssertTrue($0.localizedDescription.contains("did not become ready"))
+        }
+        XCTAssertEqual(try setup.journal()?.state, "awaiting_sign_in")
+        try writeMonitor(ready: true)
+        clock = now
+        XCTAssertThrowsError(try setup.completeAfterSignIn()) {
+            XCTAssertTrue($0.localizedDescription.contains("Fixture listener ownership failure"))
+        }
+        XCTAssertEqual(try setup.journal()?.state, "awaiting_sign_in")
+        listenerVerified = true
+        try setup.completeAfterSignIn()
+        XCTAssertEqual(try setup.journal()?.state, "complete")
+        let status = StateReader().read(checkout: setup.root,
+            agents: AgentStates(chrome: .available, watcher: .available), endpoint: .available,
+            now: now, pidCheck: { _ in .available })
+        XCTAssertEqual(status.overall.level, .degraded)
+        XCTAssertTrue(status.setupReady)
+        XCTAssertEqual(try update.preview(bundled: next).changedFiles, ["helper/cli.js"])
+    }
+
+    func testProfileSwitchUsesRealReadinessWithNoTargets() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let root = migration.destination
+        try Data(#"{"targets":[]}"#.utf8).write(to: root.appendingPathComponent("helper/config.json"))
+        let now = parseDate("2026-11-29T08:00:00.000Z")!
+        let profiles = ProfileSwitchService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, requireHealthy: { _ in }, requireSetupReady: { root in
+                let client = LaunchctlClient(checkout: root, home: f.home, runner: f.runner)
+                try LiveMigrationChecks.waitForSetupReadiness(read: {
+                    StateReader().read(checkout: root,
+                        agents: AgentStates(chrome: try client.loaded(.chrome) ? .available : .unavailable,
+                                            watcher: try client.loaded(.watcher) ? .available : .unavailable),
+                        endpoint: .available, now: now, pidCheck: { _ in .available })
+                }, verify: {
+                    guard try client.installed(.chrome), try client.loaded(.chrome),
+                          try client.chromeProfilePath() == root.appendingPathComponent("chrome-profile").path else {
+                        throw ControlError.unavailable("Fixture ownership failure.")
+                    }
+                })
+            }, verifyActiveChrome: { _ in })
+        try profiles.switchProfile()
+        let data = root.appendingPathComponent("helper/data")
+        try Data(#"{"pid":1234}"#.utf8).write(to: data.appendingPathComponent("watch.lock"))
+        try Data(#"{"version":1,"state":"healthy","reason":"none","updated_at":"2026-11-29T08:00:00.000Z","last_healthy_at":null,"gap_started_at":null,"last_gap_duration_ms":null,"down_reported":false,"last_alert":{"down":0,"recovered":0}}"#.utf8)
+            .write(to: data.appendingPathComponent("monitor-state.json"))
+        try profiles.completeAfterSignIn()
+        XCTAssertEqual(try profiles.journal()?.state, "complete")
+        XCTAssertEqual(try LiveMigrationChecks(home: f.home, runner: f.runner).runtimeUpdateService()
+            .preview(bundled: next).changedFiles, ["helper/cli.js"])
+    }
+
+    func testFreshSetupRecoversCompleteAgentStagingAndRefusesUnknownFiles() throws {
+        let f = try fixture()
+        for agent in Agent.allCases {
+            try FileManager.default.removeItem(at: f.home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist"))
+        }
+        f.runner.loaded.removeAll()
+        let interrupted = FreshSetupService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in },
+            requireHealthy: { _ in }, chromeAvailable: { true }, verifyActiveChrome: { _ in },
+            checkpoint: { if $0 == "agents" { throw MigrationError.failed("fixture interruption") } })
+        XCTAssertThrowsError(try interrupted.provision(bundled: f.bundle, savedPath: nil, managedAdoptionApplied: false))
+        XCTAssertEqual(InstallationInspector(home: f.home, savedPath: nil, managedAdoptionApplied: false).inspect(), .recovery(.freshSetup))
+        let unknown = interrupted.root.appendingPathComponent("unknown")
+        try Data("keep".utf8).write(to: unknown)
+        XCTAssertThrowsError(try interrupted.resume())
+        XCTAssertEqual(try Data(contentsOf: unknown), Data("keep".utf8))
+        try FileManager.default.removeItem(at: unknown)
+        let missing = f.home.appendingPathComponent("Library/LaunchAgents/\(Agent.watcher.rawValue).plist")
+        try FileManager.default.removeItem(at: missing)
+        try Data(#"{"targets":[]}"#.utf8).write(to: interrupted.root.appendingPathComponent("helper/config.json"))
+        try interrupted.resume()
+        XCTAssertEqual(try interrupted.journal()?.state, "awaiting_sign_in")
+        XCTAssertTrue(try LaunchctlClient(checkout: interrupted.root, home: f.home, runner: f.runner).installed(.watcher))
+    }
+
+    func testFreshSetupResumesAfterFirstAgentWasCreated() throws {
+        let f = try fixture()
+        for agent in Agent.allCases {
+            try FileManager.default.removeItem(at: f.home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist"))
+        }
+        f.runner.loaded.removeAll()
+        let setup = FreshSetupService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in },
+            requireHealthy: { _ in }, chromeAvailable: { true }, verifyActiveChrome: { _ in },
+            checkpoint: { if $0 == "agent-\(Agent.chrome.rawValue)" { throw MigrationError.failed("fixture interruption") } })
+        XCTAssertThrowsError(try setup.provision(bundled: f.bundle, savedPath: nil, managedAdoptionApplied: false))
+        try setup.resume()
+        XCTAssertEqual(try setup.journal()?.state, "awaiting_sign_in")
+        XCTAssertEqual(f.runner.loaded, Set(Agent.allCases.map(\.rawValue)))
+    }
+
+    func testFreshSetupFailsClosedBeforeStagingAndWhenPortIsInUse() throws {
+        let f = try fixture()
+        for agent in Agent.allCases {
+            try FileManager.default.removeItem(at: f.home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist"))
+        }
+        f.runner.loaded.removeAll()
+        let occupied = FreshSetupService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [123] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in },
+            requireHealthy: { _ in }, chromeAvailable: { true }, verifyActiveChrome: { _ in })
+        XCTAssertThrowsError(try occupied.provision(bundled: f.bundle, savedPath: nil, managedAdoptionApplied: false))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: occupied.root.path))
+        let interrupted = FreshSetupService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in },
+            requireHealthy: { _ in }, chromeAvailable: { true }, verifyActiveChrome: { _ in },
+            checkpoint: { if $0 == "journal" { throw MigrationError.failed("fixture interruption") } })
+        XCTAssertThrowsError(try interrupted.provision(bundled: f.bundle, savedPath: nil, managedAdoptionApplied: false))
+        XCTAssertEqual(InstallationInspector(home: f.home, savedPath: nil, managedAdoptionApplied: false).inspect(), .recovery(.freshSetup))
+        XCTAssertThrowsError(try interrupted.resume())
+        XCTAssertEqual(f.runner.loaded.count, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: interrupted.root.appendingPathComponent("helper/config.json").path))
+    }
+
+    func testFreshSetupResumeRefusesNewListener() throws {
+        let f = try fixture()
+        for agent in Agent.allCases {
+            try FileManager.default.removeItem(at: f.home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist"))
+        }
+        f.runner.loaded.removeAll()
+        var occupied = false
+        let setup = FreshSetupService(home: f.home, runner: f.runner, captureProcesses: { _,_ in occupied ? [123] : [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in },
+            requireHealthy: { _ in }, chromeAvailable: { true }, verifyActiveChrome: { _ in },
+            checkpoint: { if $0 == "agents" { throw MigrationError.failed("fixture interruption") } })
+        XCTAssertThrowsError(try setup.provision(bundled: f.bundle, savedPath: nil, managedAdoptionApplied: false))
+        occupied = true
+        XCTAssertThrowsError(try setup.resume())
+        XCTAssertTrue(f.runner.loaded.isEmpty)
+        XCTAssertEqual(try setup.journal()?.state, "pending")
+    }
+    func testFreshSetupDoesNotAdvanceWhenChromeCannotBeVerified() throws {
+        let f = try fixture()
+        for agent in Agent.allCases {
+            try FileManager.default.removeItem(at: f.home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist"))
+        }
+        f.runner.loaded.removeAll()
+        let setup = FreshSetupService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in },
+            requireHealthy: { _ in }, chromeAvailable: { true },
+            verifyActiveChrome: { _ in throw ControlError.unavailable("fixture") })
+        XCTAssertThrowsError(try setup.provision(bundled: f.bundle, savedPath: nil, managedAdoptionApplied: false))
+        XCTAssertEqual(try setup.journal()?.state, "pending")
+    }
+
+    func testRuntimeUpdateWaitsForProfileSignInAndPreservesProfile() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        let profiles = ProfileSwitchService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+            verifyStopped: { _ in }, verifyStarted: { _,_,_ in }, requireHealthy: { _ in }, verifyActiveChrome: { _ in })
+        try profiles.switchProfile()
+        let next = try updatedBundle(f)
+        let update = updater(f)
+        XCTAssertThrowsError(try update.preview(bundled: next))
+        try profiles.completeAfterSignIn()
+        try update.update(bundled: next, approved: update.preview(bundled: next))
+        XCTAssertEqual(try LaunchctlClient(checkout: migration.destination, home: f.home, runner: f.runner).chromeProfilePath(),
+                       migration.destination.appendingPathComponent("chrome-profile").path)
     }
     func testMigrationBacksUpPrivateContactsWithoutChangingTheSource() throws {
         let f = try fixture()

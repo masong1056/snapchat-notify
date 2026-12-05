@@ -20,6 +20,10 @@ struct ContactsView: View {
     @State private var input = ""
     @State private var forgetContact: Contact?
     @State private var forgetAll = false
+    @State private var manualUUID = ""
+    @State private var manualName = ""
+    @State private var confirmManual = false
+    @State private var manualError: String?
 
     var body: some View {
         ScrollView {
@@ -50,12 +54,38 @@ struct ContactsView: View {
                         HStack { forgetAndRefresh }
                     }
                 }.disabled(model.busy || model.contactsLoading || model.fixtureMode || model.migrationBlocked)
+                if mode == .advanced {
+                    AppSurface {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Text("Add a conversation signal").font(.headline)
+                            Text("A UUID candidate is not proof of identity. Check the conversation before adding it.")
+                                .foregroundStyle(.secondary)
+                            TextField("UUID candidate", text: $manualUUID).textFieldStyle(.roundedBorder)
+                            TextField("Name (optional)", text: $manualName).textFieldStyle(.roundedBorder)
+                            if let manualError { Text(manualError).foregroundStyle(.orange) }
+                            Button("Add UUID candidate…") { confirmManual = true }
+                                .disabled(model.busy || model.contactsLoading || model.fixtureMode || model.migrationBlocked ||
+                                          UUID(uuidString: manualUUID.trimmingCharacters(in: .whitespacesAndNewlines)) == nil)
+                        }
+                    }
+                }
                 Text(mode == .simple ?
                      "Unselected people without a nickname are removed after 14 days. Selected and nicknamed people stay until forgotten. Forgetting doesn’t change who you watch or your actions." :
                      "Unselected, unnamed discoveries expire after 14 days. Selected and nicknamed entries remain until forgotten. Forgetting removes the contact and its local history labels, not configured targets or automation.")
                     .foregroundStyle(.secondary)
                 if let contacts = model.contacts?.contacts {
-                    if contacts.isEmpty { Text("No saved contacts.").foregroundStyle(.secondary) }
+                    if contacts.isEmpty && model.pendingWatchedPeople.isEmpty { Text("No saved contacts.").foregroundStyle(.secondary) }
+                    ForEach(model.pendingWatchedPeople) { person in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(person.label).font(.headline)
+                            Text(person.enabled ? (mode == .simple ? "Selected person" : "Configured target") : "Selected, paused")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Text(mode == .simple ?
+                                 "Not seen yet. A name appears here after activity is seen while finding people is on." :
+                                 "Configured by conversation signal. No observations yet; a name appears after a matching event is seen with discovery on.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }.padding(.vertical, 4)
+                    }
                     ForEach(contacts) { contact in
                         HStack(alignment: .top) {
                             VStack(alignment: .leading, spacing: 3) {
@@ -122,6 +152,22 @@ struct ContactsView: View {
         } message: {
             Text(mode == .simple ? "All saved names and activity labels will be removed. Your watched people won’t change." :
                  "All stored names, candidates and local history labels will be removed. Configured targets are not changed.")
+        }
+        .alert("Confirm conversation signal?", isPresented: $confirmManual) {
+            Button("Confirm and review") {
+                do {
+                    try model.stageManualPerson(uuid: manualUUID, name: manualName)
+                    manualUUID = ""
+                    manualName = ""
+                    manualError = nil
+                    chooseTarget()
+                } catch {
+                    manualError = error.localizedDescription
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Only confirm if you checked this signal belongs to the intended conversation. It does not prove a person's identity. Review and apply the change in Settings.")
         }
     }
 

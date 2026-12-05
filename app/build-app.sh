@@ -37,15 +37,25 @@ mkdir -p "$APP/Contents/MacOS" "$RES/helper"
 for old in "$RES"/helper/*.js; do [ ! -f "$old" ] || rm -f "$old"; done
 cp "$BIN/SnapchatNotify" "$APP/Contents/MacOS/SnapchatNotify"
 cp "$ROOT/Info.plist" "$APP/Contents/Info.plist"
-ICON_OUTPUT=$(mktemp -d "$OUTPUT/icon-XXXXXX")
-xcrun actool "$ROOT/AppIcon.icon" --compile "$ICON_OUTPUT" \
-    --platform macosx --minimum-deployment-target 15.0 --app-icon AppIcon \
-    --output-partial-info-plist "$ICON_OUTPUT/icon-info.plist"
-test -f "$ICON_OUTPUT/AppIcon.icns"
-test -f "$ICON_OUTPUT/Assets.car"
-cp "$ICON_OUTPUT/AppIcon.icns" "$ICON_OUTPUT/Assets.car" "$APP/Contents/Resources/"
-rm -f "$ICON_OUTPUT/AppIcon.icns" "$ICON_OUTPUT/Assets.car" "$ICON_OUTPUT/icon-info.plist"
-rmdir "$ICON_OUTPUT"
+rm -rf "$APP/Contents/Resources/AppIcon.icon"
+ditto "$ROOT/AppIcon.icon" "$APP/Contents/Resources/AppIcon.icon"
+XCODE_MAJOR=$(xcodebuild -version 2>/dev/null | sed -n 's/^Xcode \([0-9][0-9]*\).*/\1/p')
+if [ "${XCODE_MAJOR:-0}" -ge 26 ]; then
+    ICON_OUTPUT=$(mktemp -d "$OUTPUT/icon-XXXXXX")
+    xcrun actool "$ROOT/AppIcon.icon" --compile "$ICON_OUTPUT" \
+        --platform macosx --minimum-deployment-target 15.0 --app-icon AppIcon \
+        --output-partial-info-plist "$ICON_OUTPUT/icon-info.plist"
+    test -f "$ICON_OUTPUT/AppIcon.icns"
+    test -f "$ICON_OUTPUT/Assets.car"
+    cp "$ICON_OUTPUT/AppIcon.icns" "$ICON_OUTPUT/Assets.car" "$APP/Contents/Resources/"
+    rm -f "$ICON_OUTPUT/AppIcon.icns" "$ICON_OUTPUT/Assets.car" "$ICON_OUTPUT/icon-info.plist"
+    rmdir "$ICON_OUTPUT"
+else
+    echo "Xcode 26 or newer is unavailable; using the precompiled app icon."
+    cp "$ROOT/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+    rm -f "$APP/Contents/Resources/Assets.car"
+    /usr/libexec/PlistBuddy -c 'Delete :CFBundleIconName' "$APP/Contents/Info.plist"
+fi
 for source in "$REPO"/helper/*.js; do cp "$source" "$RES/helper/"; done
 cp "$ROOT/runtime-node.json" "$RES/node-version.json"
 tar -xOf "$CACHE/node-v$VERSION-darwin-arm64.tar.gz" "node-v$VERSION-darwin-arm64/LICENSE" > "$RES/NODE-LICENSE"

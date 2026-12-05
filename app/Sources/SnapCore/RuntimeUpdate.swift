@@ -154,6 +154,14 @@ public struct RuntimeUpdateService {
         if try journal()?.state == "pending" {
             throw MigrationError.refused("Recover the interrupted runtime update before continuing.")
         }
+        if let state = try LiveMigrationChecks(home: home, runner: runner).profileSwitchService().journal()?.state,
+           ["pending", "awaiting_sign_in"].contains(state) {
+            throw MigrationError.refused("Finish or recover the profile switch before updating the runtime.")
+        }
+        if let state = try LiveMigrationChecks(home: home, runner: runner).freshSetupService().journal()?.state,
+           ["pending", "awaiting_sign_in"].contains(state) {
+            throw MigrationError.refused("Finish the first setup before updating the runtime.")
+        }
         let owner = client()
         for agent in Agent.allCases {
             guard try owner.installed(agent), try owner.loaded(agent) else {

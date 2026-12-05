@@ -135,13 +135,17 @@ struct StatusNotice<Actions: View>: View {
     @Environment(\.colorScheme) private var scheme
     @Environment(\.colorSchemeContrast) private var contrast
     let message: String
+    let onDismiss: () -> Void
     @ViewBuilder var actions: Actions
 
     var body: some View {
         let palette = VioletPalette.forScheme(scheme)
         ViewThatFits(in: .horizontal) {
-            HStack(alignment: .top, spacing: 12) { noticeLabel; actions }
-            VStack(alignment: .leading, spacing: 10) { noticeLabel; HStack { actions } }
+            HStack(alignment: .top, spacing: 12) { noticeLabel; actions; dismissButton }
+            VStack(alignment: .leading, spacing: 10) {
+                HStack { noticeLabel; dismissButton }
+                HStack { actions }
+            }
         }
         .buttonStyle(VioletButtonStyle())
         .padding(14)
@@ -151,6 +155,11 @@ struct StatusNotice<Actions: View>: View {
                 .strokeBorder(Color(violetRGB: contrast == .increased ? palette.controlBorder : palette.hairline),
                               lineWidth: contrast == .increased ? 2 : 1)
         }
+    }
+
+    private var dismissButton: some View {
+        Button(action: onDismiss) { Image(systemName: "xmark") }
+            .accessibilityLabel("Dismiss notice")
     }
 
     private var noticeLabel: some View {

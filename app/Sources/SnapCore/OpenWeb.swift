@@ -74,9 +74,10 @@ public struct LoopbackBrowser: BrowserSession {
             throw ControlError.unavailable("The debugging listener is not the expected Chrome executable.")
         }
         let args = try processArguments(pid)
+        let profile = try client.chromeProfilePath()
         guard args.contains("--remote-debugging-port=9222"),
-              args.contains("--user-data-dir=\(client.home.appendingPathComponent("SnapChrome").path)") else {
-            throw ControlError.unavailable("The debugging listener is not the dedicated SnapChrome profile.")
+              args.contains("--user-data-dir=\(profile)") else {
+            throw ControlError.unavailable("The debugging listener is not the expected dedicated Chrome profile.")
         }
     }
 
