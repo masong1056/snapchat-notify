@@ -31,6 +31,6 @@ text_size = 13
 label_pos = "bottom"
 
 icon_locations = {
-    app_name: (165, 190),
-    "Applications": (495, 190),
+    app_name: (165, 205),
+    "Applications": (495, 205),
 }
