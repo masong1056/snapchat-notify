@@ -11,7 +11,7 @@ const hash = (value) => crypto.createHash("sha256").update(value).digest("hex");
 const xml = (value) => String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;")
   .replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 
-function plist(label, args, home, cwd, dataHome) {
+function plist(label, args, home, cwd, dataHome, runtimeHash) {
   const array = args.map((arg) => `      <string>${xml(arg)}</string>`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -26,6 +26,7 @@ ${array}
       <key>HOME</key><string>${xml(home)}</string>
       <key>PATH</key><string>/usr/bin:/bin:/usr/sbin:/sbin</string>
 ${dataHome ? `      <key>SNAP_HOME</key><string>${xml(dataHome)}</string>\n` : ""}\
+${runtimeHash ? `      <key>SNAP_RUNTIME_SHA256</key><string>${xml(runtimeHash)}</string>\n` : ""}\
     </dict>
     <key>RunAtLoad</key><true/>
     <key>KeepAlive</key><true/>
@@ -37,16 +38,26 @@ ${dataHome ? `      <key>SNAP_HOME</key><string>${xml(dataHome)}</string>\n` : "
 `;
 }
 
-function definitions({ home, repo, node, chrome = CHROME, dataHome }) {
+function definitions({ home, repo, node, chrome = CHROME, dataHome, profileVersion = "legacy", runtimeHash }) {
   const runner = path.join(repo, "helper", "agent-runner.js");
   if (dataHome !== undefined && !path.isAbsolute(dataHome)) throw new Error("Invalid managed data directory.");
+  const managedRoot = path.join(home, "Library", "Application Support", "SnapchatNotify");
+  if (!["legacy", "managed"].includes(profileVersion) ||
+      (profileVersion === "managed" && (dataHome !== path.join(managedRoot, "helper") ||
+       repo !== path.join(managedRoot, "runtime") || node !== path.join(repo, "node") || chrome !== CHROME ||
+       typeof runtimeHash !== "string" || !/^[0-9a-f]{64}$/.test(runtimeHash))) ||
+      (profileVersion === "legacy" && runtimeHash !== undefined)) {
+    throw new Error("Invalid Chrome profile version or managed installation paths.");
+  }
+  const profile = profileVersion === "managed" ? path.join(managedRoot, "chrome-profile") : path.join(home, "SnapChrome");
+  const firstRunFlags = profileVersion === "managed" ? ["--no-first-run", "--no-default-browser-check"] : [];
   const directory = path.join(dataHome || path.join(repo, "helper"), "data", "agent-logs");
   return [
     { label: LABELS[0], content: plist(LABELS[0], [node, runner, path.join(directory, "chrome"),
       "quiet", chrome, "--remote-debugging-address=127.0.0.1", "--remote-debugging-port=9222",
-      `--user-data-dir=${path.join(home, "SnapChrome")}`, "https://www.snapchat.com/web"], home, repo, dataHome) },
+      `--user-data-dir=${profile}`, ...firstRunFlags, "https://www.snapchat.com/web"], home, repo, dataHome, runtimeHash) },
     { label: LABELS[1], content: plist(LABELS[1], [node, runner, path.join(directory, "watcher"),
-      "capture", node, path.join(repo, "helper", "cli.js"), "watch", "--discovery"], home, repo, dataHome) }
+      "capture", node, path.join(repo, "helper", "cli.js"), "watch", "--discovery"], home, repo, dataHome, runtimeHash) }
   ].map((item) => ({ ...item, file: path.join(home, "Library", "LaunchAgents", `${item.label}.plist`) }));
 }
 

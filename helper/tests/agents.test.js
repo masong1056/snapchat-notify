@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { execFileSync } = require("node:child_process");
-const { definitions, manageAgents } = require("../agents");
+const { CHROME, definitions, manageAgents } = require("../agents");
 const { acquireLock } = require("../lock");
 
 function fixture(t) {
@@ -74,6 +74,25 @@ test("managed agents keep code separate from private data and record ownership t
   manageAgents("uninstall", managed);
   assert.equal(loaded.size, 0);
   assert.throws(() => definitions({ ...options, dataHome: "relative" }), /directory/);
+});
+
+test("profile definitions remain legacy by default and managed profile requires managed paths", (t) => {
+  const { options } = fixture(t);
+  const root = path.join(options.home, "Library", "Application Support", "SnapchatNotify");
+  const managed = { ...options, repo: path.join(root, "runtime"), dataHome: path.join(root, "helper") };
+  assert.match(definitions(managed)[0].content, /--user-data-dir=.*SnapChrome/);
+  const next = { ...managed, node: path.join(root, "runtime", "node"), chrome: CHROME,
+    runtimeHash: "a".repeat(64), profileVersion: "managed" };
+  const future = definitions(next);
+  assert.ok(future[0].content.includes(`--user-data-dir=${path.join(root, "chrome-profile").replace(/&/g, "&amp;")}`));
+  assert.match(future[0].content, /<string>--no-first-run<\/string>\s*<string>--no-default-browser-check<\/string>\s*<string>https:\/\/www\.snapchat\.com\/web<\/string>/);
+  assert.doesNotMatch(definitions(managed)[0].content, /--no-first-run|--no-default-browser-check/);
+  assert.doesNotMatch(future[0].content, /--enable-crash-reporter|--enable-metrics/);
+  assert.ok(future.every((item) => item.content.includes(`<key>SNAP_RUNTIME_SHA256</key><string>${next.runtimeHash}</string>`)));
+  assert.throws(() => definitions({ ...options, profileVersion: "managed" }), /Invalid Chrome profile/);
+  assert.throws(() => definitions({ ...next, runtimeHash: "invalid" }), /Invalid Chrome profile/);
+  assert.throws(() => definitions({ ...next, chrome: "/other/chrome" }), /Invalid Chrome profile/);
+  assert.throws(() => definitions({ ...managed, profileVersion: "unexpected" }), /Invalid Chrome profile/);
 });
 
 test("modified owned agents and unrelated loaded labels are never removed", (t) => {

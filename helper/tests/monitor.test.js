@@ -116,22 +116,27 @@ test("alert uses fixed generic argv and limited environment, closes stdin, and e
 
 test("only an attached, hooked Snapchat Web page is healthy", async () => {
   const states = [];
+  let now = 0;
   const watcher = new CdpWatcher({ config: {}, options: {}, record() {},
-    onState: (healthy, reason) => states.push({ healthy, reason }) });
+    onState: (healthy, reason) => states.push({ healthy, reason }), now: () => now });
   const info = { targetId: "page", type: "page", url: "https://www.snapchat.com/web" };
   assert.equal(appPage({ ...info, url: "https://www.snapchat.com/accounts/login" }), false);
   watcher.connected = true;
-  watcher.request = async (method) => {
+  watcher.request = async (method, params = {}) => {
     if (method === "Target.getTargetInfo") return { targetInfo: info };
     if (method === "Target.attachToTarget") return { sessionId: "session" };
-    if (method === "Runtime.evaluate") return { result: { value: ["page-show-notification"] } };
+    if (method === "Runtime.evaluate") return { result: { value: params.expression.startsWith("document.readyState") ? true : ["page-show-notification"] } };
     return {};
   };
+  await watcher.consider(info);
+  now = 1500;
   await watcher.consider(info);
   assert.ok(states.some((state) => state.reason === "page-unattached"));
   assert.deepEqual(states.at(-1), { healthy: true, reason: "none" });
   watcher.handleMessage({ data: JSON.stringify({ method: "Runtime.executionContextsCleared", sessionId: "session" }) });
   assert.equal(states.at(-1).reason, "page-unattached");
+  await watcher.consider(info);
+  now = 3000;
   await watcher.consider(info);
   assert.equal(states.at(-1).healthy, true);
   watcher.handleMessage({ data: JSON.stringify({ method: "Target.targetDestroyed", params: { targetId: "page" } }) });
@@ -187,18 +192,20 @@ test("mock CDP connection records gap recovery and shutdown through the real pip
     addEventListener(name, callback) { (this.listeners[name] ||= []).push(callback); }
     emit(name, event) { for (const callback of this.listeners[name] || []) callback(event); }
     send(encoded) {
-      const { id, method } = JSON.parse(encoded);
+      const { id, method, params } = JSON.parse(encoded);
       let result = {};
       if (method === "Target.getTargets") result = { targetInfos: [info] };
       if (method === "Target.getTargetInfo") result = { targetInfo: info };
       if (method === "Target.attachToTarget") result = { sessionId: "session" };
-      if (method === "Runtime.evaluate") result = { result: { value: ["page-show-notification"] } };
+      if (method === "Runtime.evaluate") result = { result: { value:
+        params.expression.startsWith("document.readyState") ? true : ["page-show-notification"] } };
       setImmediate(() => this.emit("message", { data: JSON.stringify({ id, result }) }));
     }
     close() { if (this.readyState !== 3) { this.readyState = 3; this.emit("close", {}); } }
   }
   let watcher;
-  watcher = new CdpWatcher({ config, options: {}, WebSocketImpl: Socket,
+  let now = 0;
+  watcher = new CdpWatcher({ config, options: {}, WebSocketImpl: Socket, scanInterval: 10, now: () => { now += 1500; return now; },
     fetchImpl: async () => ({ ok: true, json: async () => ({ webSocketDebuggerUrl: "ws://127.0.0.1:9222/devtools/browser/mock" }) }),
     onState: (healthy, reason) => monitor.update(healthy, reason),
     record: (record) => {

@@ -60,6 +60,12 @@ async function showStatus(machine = false) {
   console.log(machine ? JSON.stringify(safe) : JSON.stringify(safe, null, 2));
 }
 
+// System errors (ENOENT, EACCES, ...) embed local file paths in their messages.
+function publicMessage(error) {
+  if (typeof error?.code === "string") return `Operation failed (${error.code}).`;
+  return error instanceof Error ? error.message : "Operation failed.";
+}
+
 function showTail(follow) {
   function emit(line) {
     if (!line.trim()) return;
@@ -92,7 +98,7 @@ function showTail(follow) {
         fs.closeSync(fd);
       }
     } catch (error) {
-      console.error(`Cannot read local event log: ${error.message}`);
+      console.error(`Cannot read local event log: ${publicMessage(error)}`);
       process.exitCode = 1;
       process.exit();
     }
@@ -314,6 +320,6 @@ async function main(args) {
 }
 
 main(process.argv.slice(2)).catch((error) => {
-  console.error(process.argv[2] === "contacts" ? "Contacts operation failed." : error.message);
+  console.error(process.argv[2] === "contacts" ? "Contacts operation failed." : publicMessage(error));
   process.exitCode = 1;
 });

@@ -40,3 +40,15 @@ test("config validate is side-effect-free and returns sanitized machine output",
   assert.equal(JSON.parse(result.stdout).reason, "Configuration is invalid or unreadable.");
   assert.doesNotMatch(result.stdout + result.stderr, /secret-missing/);
 });
+
+test("CLI failures do not print local file paths", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "snap-cli-error-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, "private-home-name");
+  fs.mkdirSync(home);
+  const result = spawnSync(process.execPath, [path.join(__dirname, "../cli.js"), "status"],
+    { encoding: "utf8", env: { ...process.env, SNAP_HOME: home } });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Operation failed \(ENOENT\)\./);
+  assert.doesNotMatch(result.stdout + result.stderr, /private-home-name|config\.json/);
+});

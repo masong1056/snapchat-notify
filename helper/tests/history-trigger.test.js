@@ -155,7 +155,7 @@ test("selected Shortcut details are sent only on stdin and never stored with rec
     sender: "Avery\"; echo unsafe", activity: "Snap", time: source.observed_at
   });
   assert.equal(calls[1].input(), "");
-  assert.deepEqual(calls[0].args, ["run", "Example"]);
+  assert.deepEqual(calls[0].args, ["run", "--", "Example"]);
   assert.equal(JSON.stringify(calls[0].options.env).includes("Avery"), false);
   callbacks.forEach((done) => done(null));
   await pipeline.close();
@@ -327,7 +327,7 @@ test("real triggers use argv and restricted environment, refuse overlap and reco
   triggers.handle(first);
   triggers.handle(event());
   assert.deepEqual(calls.map((call) => [call.file, call.args]), [
-    ["/usr/bin/shortcuts", ["run", "Name; not shell"]], ["/tmp/action.sh", []]
+    ["/usr/bin/shortcuts", ["run", "--", "Name; not shell"]], ["/tmp/action.sh", []]
   ]);
   assert.deepEqual(Object.keys(calls[0].options.env).sort(), [
     "HOME", "PATH", "SNAP_EVENT_TYPE", "SNAP_IS_TARGET", "SNAP_NONCE", "SNAP_OBSERVED_AT", "TMPDIR"

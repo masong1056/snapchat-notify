@@ -24,7 +24,8 @@ test("connects through loopback, observes an allowed page, and records disconnec
       if (message.method === "Target.getTargets") result = { targetInfos: [info] };
       if (message.method === "Target.getTargetInfo") result = { targetInfo: info };
       if (message.method === "Target.attachToTarget") result = { sessionId: "session" };
-      if (message.method === "Runtime.evaluate") result = { result: { value: ["page-notification"] } };
+      if (message.method === "Runtime.evaluate") result = { result: { value:
+        message.params.expression.startsWith("document.readyState") ? true : ["page-notification"] } };
       setImmediate(() => {
         if (message.method === "Runtime.enable") this.emit("message", { data: JSON.stringify({
           method: "Runtime.executionContextCreated", sessionId: "session", params: { context: { id: 5, origin: "https://www.snapchat.com" } }
@@ -38,8 +39,10 @@ test("connects through loopback, observes an allowed page, and records disconnec
       this.emit("close", {});
     }
   }
+  let now = 0;
   const watcher = new CdpWatcher({
     config: { targetName: "Sender", targetUuid: "" }, options: {}, WebSocketImpl: FakeSocket,
+    scanInterval: 10, now: () => { now += 1500; return now; },
     fetchImpl: async (url, options) => {
       assert.equal(url, "http://127.0.0.1:9222/json/version");
       fetchOptions = options;

@@ -3,6 +3,11 @@
 const { allowedTarget, allowedOrigin, debugWebSocket, notificationRecords } = require("./lib");
 const { hookSource } = require("./hook");
 
+const pageReadyProbe = `document.readyState === "complete" && location.protocol === "https:" &&
+  ["www.snapchat.com", "web.snapchat.com"].includes(location.hostname) && !location.port`;
+const SETTLE_MS = 1500;
+const WORKER_WAIT_MS = 10000;
+
 function appPage(info) {
   if (!allowedTarget(info) || info.type !== "page") return false;
   const pathname = new URL(info.url).pathname;
@@ -10,7 +15,8 @@ function appPage(info) {
 }
 
 class CdpWatcher {
-  constructor({ config, options, record, observe = () => {}, onState = () => {}, fetchImpl = fetch, WebSocketImpl = WebSocket, retryDelay = 3000 }) {
+  constructor({ config, options, record, observe = () => {}, onState = () => {}, fetchImpl = fetch, WebSocketImpl = WebSocket,
+    retryDelay = 3000, scanInterval = 5000, now = Date.now }) {
     this.config = config;
     this.options = options;
     this.record = record;
@@ -19,12 +25,15 @@ class CdpWatcher {
     this.fetchImpl = fetchImpl;
     this.WebSocketImpl = WebSocketImpl;
     this.retryDelay = retryDelay;
+    this.scanInterval = scanInterval;
+    this.now = now;
     this.nextId = 0;
     this.pending = new Map();
     this.targets = new Map();
     this.sessions = new Map();
     this.attaching = new Set();
     this.pageIds = new Set();
+    this.workerReleaseAt = null;
     this.connected = false;
     this.stopped = false;
   }
@@ -73,6 +82,75 @@ class CdpWatcher {
     await this.request("Target.detachFromTarget", { sessionId });
   }
 
+  async installPageHook(id, target) {
+    if (this.attaching.has(id)) return;
+    this.attaching.add(id);
+    const generation = target.generation;
+    const current = () => this.targets.get(id) === target && target.generation === generation;
+    try {
+      const latest = (await this.request("Target.getTargetInfo", { targetId: id })).targetInfo;
+      if (!current()) return;
+      if (!allowedTarget(latest) || latest.type !== "page") {
+        await this.detach(id);
+        return;
+      }
+      if (latest.url !== target.info.url) {
+        target.info = latest;
+        target.readySince = null;
+        target.hookReady = false;
+        target.generation++;
+        this.notifyState();
+        return;
+      }
+      const probe = await this.request("Runtime.evaluate", { expression: pageReadyProbe, returnByValue: true }, target.sessionId);
+      if (!current()) return;
+      if (probe.exceptionDetails || probe.result?.value !== true) {
+        target.readySince = null;
+        target.hookReady = false;
+        this.notifyState();
+        return;
+      }
+      if (target.readySince === null) {
+        target.readySince = this.now();
+        return;
+      }
+      if (this.now() - target.readySince < SETTLE_MS) return;
+      const verified = (await this.request("Target.getTargetInfo", { targetId: id })).targetInfo;
+      if (!current()) return;
+      if (!allowedTarget(verified) || verified.type !== "page" || verified.url !== target.info.url) {
+        target.readySince = null;
+        target.hookReady = false;
+        target.generation++;
+        this.notifyState();
+        return;
+      }
+      if (!target.scriptRegistered) {
+        await this.request("Page.addScriptToEvaluateOnNewDocument", { source: hookSource }, target.sessionId);
+        if (this.targets.get(id) === target) target.scriptRegistered = true;
+        if (!current()) return;
+      }
+      const expression = `(${pageReadyProbe}) ? ${hookSource} : []`;
+      const evaluated = await this.request("Runtime.evaluate", { expression, returnByValue: true }, target.sessionId);
+      if (!current()) return;
+      if (evaluated.exceptionDetails) throw new Error("Hook evaluation failed");
+      const hooks = Array.isArray(evaluated.result?.value) ? evaluated.result.value.filter((value) =>
+        ["page-notification", "page-show-notification"].includes(value)) : [];
+      target.hookReady = hooks.length > 0;
+      if (!target.hookReady) target.readySince = null;
+      this.notifyState();
+      this.health(hooks.length ? "hook-installed" : "hook-unavailable", { target_type: "page", hooks });
+    } catch {
+      if (current()) {
+        target.readySince = null;
+        target.hookReady = false;
+        this.notifyState();
+        this.health("hook-install-failed", { target_type: "page" });
+      }
+    } finally {
+      this.attaching.delete(id);
+    }
+  }
+
   async consider(info) {
     if (!info || typeof info.targetId !== "string") return;
     const id = info.targetId;
@@ -84,16 +162,20 @@ class CdpWatcher {
       return;
     }
     if (existing) {
-      existing.info = info;
-      if (appPage(info) && !existing.hookReady && !this.attaching.has(id)) {
-        try {
-          const result = await this.request("Runtime.evaluate", { expression: hookSource, returnByValue: true }, existing.sessionId);
-          existing.hookReady = !result.exceptionDetails && Array.isArray(result.result?.value) &&
-            result.result.value.some((hook) => ["page-notification", "page-show-notification"].includes(hook));
-          this.notifyState();
-        } catch { this.health("hook-install-failed", { target_type: info.type }); }
+      if (existing.info.url !== info.url) {
+        existing.readySince = null;
+        existing.hookReady = false;
+        existing.generation++;
       }
+      existing.info = info;
+      this.notifyState();
+      if (info.type === "page" && !existing.hookReady) await this.installPageHook(id, existing);
       return;
+    }
+    if (info.type === "service_worker" &&
+        ![...this.pageIds].some((pageId) => this.targets.get(pageId)?.hookReady)) {
+      if (this.workerReleaseAt === null) this.workerReleaseAt = this.now() + WORKER_WAIT_MS;
+      if (this.now() < this.workerReleaseAt) return;
     }
     if (this.attaching.has(id)) return;
     this.attaching.add(id);
@@ -101,7 +183,7 @@ class CdpWatcher {
       const latest = (await this.request("Target.getTargetInfo", { targetId: id })).targetInfo;
       if (!allowedTarget(latest)) return;
       const { sessionId } = await this.request("Target.attachToTarget", { targetId: id, flatten: true });
-      this.targets.set(id, { info: latest, sessionId });
+      this.targets.set(id, { info: latest, sessionId, generation: 0, readySince: null, scriptRegistered: false, hookReady: false });
       this.sessions.set(sessionId, { targetId: id, type: latest.type, contexts: new Map() });
       const verified = (await this.request("Target.getTargetInfo", { targetId: id })).targetInfo;
       if (!allowedTarget(verified)) {
@@ -114,16 +196,13 @@ class CdpWatcher {
       await this.request("Runtime.addBinding", { name: "__snapNotifyBinding" }, sessionId);
       if (latest.type === "page") {
         await this.request("Page.enable", {}, sessionId);
-        await this.request("Page.addScriptToEvaluateOnNewDocument", { source: hookSource }, sessionId);
+      } else {
+        const evaluated = await this.request("Runtime.evaluate", { expression: hookSource, returnByValue: true }, sessionId);
+        if (evaluated.exceptionDetails) throw new Error("Hook evaluation failed");
+        const hooks = Array.isArray(evaluated.result?.value) ? evaluated.result.value.filter((value) =>
+          value === "worker-show-notification") : [];
+        this.health(hooks.length ? "hook-installed" : "hook-unavailable", { target_type: latest.type, hooks });
       }
-      const evaluated = await this.request("Runtime.evaluate", { expression: hookSource, returnByValue: true }, sessionId);
-      if (evaluated.exceptionDetails) throw new Error("Hook evaluation failed");
-      const hooks = Array.isArray(evaluated.result?.value) ? evaluated.result.value.filter((value) =>
-        ["page-notification", "page-show-notification", "worker-show-notification"].includes(value)) : [];
-      this.targets.get(id).hookReady = latest.type === "page" &&
-        hooks.some((hook) => ["page-notification", "page-show-notification"].includes(hook));
-      this.notifyState();
-      this.health(hooks.length ? "hook-installed" : "hook-unavailable", { target_type: latest.type, hooks });
     } catch (error) {
       this.health("hook-install-failed", { target_type: info.type });
       if (this.targets.has(id)) {
@@ -132,6 +211,8 @@ class CdpWatcher {
     } finally {
       this.attaching.delete(id);
     }
+    const target = this.targets.get(id);
+    if (target?.info.type === "page") await this.installPageHook(id, target);
   }
 
   handleMessage(event) {
@@ -172,7 +253,11 @@ class CdpWatcher {
       const session = this.sessions.get(message.sessionId);
       session?.contexts.clear();
       const target = session && this.targets.get(session.targetId);
-      if (target && session.type === "page") target.hookReady = false;
+      if (target && session.type === "page") {
+        target.hookReady = false;
+        target.readySince = null;
+        target.generation++;
+      }
       this.notifyState();
     } else if (message.method === "Runtime.bindingCalled") {
       const session = this.sessions.get(message.sessionId);
@@ -263,7 +348,7 @@ class CdpWatcher {
         } finally {
           refreshing = false;
         }
-      }, 5000);
+      }, this.scanInterval);
       await this.request("Target.setDiscoverTargets", { discover: true });
       const { targetInfos } = await this.request("Target.getTargets");
       this.pageIds = new Set(targetInfos.filter(appPage).map((info) => info.targetId));
@@ -282,6 +367,7 @@ class CdpWatcher {
       this.sessions.clear();
       this.attaching.clear();
       this.pageIds.clear();
+      this.workerReleaseAt = null;
       this.connected = false;
       this.notifyState();
       this.health("disconnected");

@@ -88,7 +88,7 @@ class Triggers {
         !this.config.history.eventTypes.includes(event.event_type) || !cfg.eventTypes.includes(event.event_type) ||
         !UUID.test(event.nonce)) return;
     const actions = [
-      ...(cfg.shortcut ? [{ kind: "shortcut", file: "/usr/bin/shortcuts", args: ["run", cfg.shortcut] }] : []),
+      ...(cfg.shortcut ? [{ kind: "shortcut", file: "/usr/bin/shortcuts", args: ["run", "--", cfg.shortcut] }] : []),
       ...(cfg.script ? [{ kind: "script", file: cfg.script, args: [] }] : [])
     ];
     const now = Date.now();
