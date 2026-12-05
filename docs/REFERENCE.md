@@ -189,7 +189,7 @@ Run these commands from the root of this repository. For manual operation, Termi
 
    ```sh
    git fetch origin
-   git switch masong1056-snapchat-web-research
+   git switch main
    git pull --ff-only
    node --version
    ```

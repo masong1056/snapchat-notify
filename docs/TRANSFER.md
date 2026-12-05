@@ -60,13 +60,13 @@ These are manual steps, not an app-only setup wizard. Run commands only on the i
 
 5. **Pro:** Stop monitoring using the app, confirm it is stopped, then privately AirDrop the entire `SnapNotify-transfer` folder. This creates a monitoring gap; do not start a watcher on both Macs. Do not copy old LaunchAgent plists or ownership manifests: their paths and hashes belong to the old machine. Do not share the transfer folder.
 
-6. **Other Mac:** Obtain the **same source revision** in a new checkout. For the current development branch, authenticated GitHub access may be required. Do not overwrite an existing checkout.
+6. **Other Mac:** Obtain the **same source revision** in a new checkout. Do not overwrite an existing checkout.
 
    ```sh
-   mkdir -p "$HOME/GitHub" && git clone --branch masong1056-snapchat-web-research https://github.com/masong1056/snapchat-notify.git "$HOME/GitHub/snapchat-notify"
+   mkdir -p "$HOME/GitHub" && git clone https://github.com/masong1056/snapchat-notify.git "$HOME/GitHub/snapchat-notify"
    ```
 
-   If the branch has moved, check out the revision used to build the app before continuing. Future releases may use a different branch. Ensure no existing agent with these labels is installed; the installer refuses unowned or altered files.
+   If the default branch has moved past the revision used to build the app, check out that revision before continuing. Ensure no existing agent with these labels is installed; the installer refuses unowned or altered files.
 
 7. **Other Mac:** Put the transferred folder at `~/Desktop/SnapNotify-transfer` and restore only into a new checkout with no existing config or data directory. This refuses to merge or overwrite existing data. The snapshots are private files, not exports.
 
