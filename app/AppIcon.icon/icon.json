@@ -9,47 +9,29 @@
     {
       "layers" : [
         {
-          "blend-mode-specializations" : [
-            {
-              "value" : "normal"
-            },
-            {
-              "appearance" : "tinted",
-              "value" : "normal"
-            }
-          ],
           "fill-specializations" : [
-            {
-              "value" : "system-dark"
-            },
             {
               "appearance" : "dark",
               "value" : {
-                "solid" : "display-p3:0.97255,0.95686,0.00000,1.00000"
+                "automatic-gradient" : "display-p3:0.98242,0.97314,0.32275,1.00000"
               }
-            },
-            {
-              "appearance" : "tinted",
-              "value" : "automatic"
             }
           ],
           "glass" : true,
-          "hidden-specializations" : [
+          "image-name" : "Untitled(1) 2.svg",
+          "name" : "Untitled(1) 2",
+          "position-specializations" : [
             {
               "idiom" : "square",
-              "value" : false
+              "value" : {
+                "scale" : 1.15,
+                "translation-in-points" : [
+                  0,
+                  0
+                ]
+              }
             }
-          ],
-          "image-name" : "Untitled(1).svg",
-          "name" : "Untitled(1)",
-          "opacity" : 1,
-          "position" : {
-            "scale" : 1,
-            "translation-in-points" : [
-              -0.5113266231476246,
-              23.03410568149195
-            ]
-          }
+          ]
         }
       ],
       "shadow" : {
