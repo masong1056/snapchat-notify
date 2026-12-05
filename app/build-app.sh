@@ -4,6 +4,9 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 OUTPUT="$ROOT/build"
 APP="$OUTPUT/Snapchat Notify.app"
 REPO=$(dirname "$ROOT")
+# "-" is ad-hoc signing and needs no account. A Developer ID identity is only for a later notarized release
+# (see docs/RELEASING.md); it must be applied here because the runtime manifest hashes the signed node binary.
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 VERSION=24.22.3
 CACHE="${HOME}/Library/Caches/SnapchatNotify/node-v$VERSION"
 mkdir -p "$CACHE"
@@ -61,7 +64,12 @@ cp "$ROOT/runtime-node.json" "$RES/node-version.json"
 tar -xOf "$CACHE/node-v$VERSION-darwin-arm64.tar.gz" "node-v$VERSION-darwin-arm64/LICENSE" > "$RES/NODE-LICENSE"
 lipo -create "$CACHE/node-arm64" "$CACHE/node-x64" -output "$RES/node"
 chmod 755 "$RES/node"
-codesign --force --sign - "$RES/node"
+if [ "$SIGN_IDENTITY" = "-" ]; then
+    codesign --force --sign - "$RES/node"
+else
+    codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp \
+        --entitlements "$ROOT/node.entitlements" "$RES/node"
+fi
 "$RES/node" -e '
 const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
 const dir = process.argv[1];
@@ -76,7 +84,11 @@ const hashes = Object.fromEntries(files.map(f => [f, sha(path.join(dir, f))]));
 const bundle = crypto.createHash("sha256").update(JSON.stringify(hashes)).digest("hex");
 fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify({ version: 1, nodeVersion: process.version, bundle, historySchema: 2, contactsSchema: 1, files: hashes }, null, 2) + "\n");
 ' "$RES" "$CACHE/node-v$VERSION-darwin-arm64.tar.gz" "$CACHE/node-v$VERSION-darwin-x64.tar.gz"
-codesign --force --sign - "$APP"
+if [ "$SIGN_IDENTITY" = "-" ]; then
+    codesign --force --sign - "$APP"
+else
+    codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp "$APP"
+fi
 codesign --verify --deep --strict --verbose=2 "$APP"
 lipo -archs "$APP/Contents/MacOS/SnapchatNotify"
 file "$APP/Contents/MacOS/SnapchatNotify"

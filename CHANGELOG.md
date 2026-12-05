@@ -1,5 +1,6 @@
 # Changelog
 
+- **Release prep:** Added `app/make-dmg.sh` to build a styled, universal-app DMG with a SHA-256 file; an MIT `LICENSE`; a tag-driven GitHub Actions release workflow (ad-hoc signed by default); and an optional, disabled-by-default notarization path (`SIGN_IDENTITY` in `app/build-app.sh`, `NOTARIZE=1` in the DMG script). Added `docs/RELEASING.md`. The app and helper are unchanged.
 - **Guides refresh:** Rewrote the guides in `docs/` (user guide, privacy, troubleshooting, transfer, reference) to match the current app, marked the feasibility note and the original research as historical, and linked every guide from the README.
 - **Docs and Help:** Rewrote the README as the single guide, added an in-app Help window (Help menu), and marked the older guides in `docs/` as superseded (superseded notices since replaced by the guides refresh).
 - **People fix:** A person added by conversation signal (Advanced) now appears in People and the Overview before any name has been observed, with a neutral label.

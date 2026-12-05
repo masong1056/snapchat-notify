@@ -23,6 +23,7 @@ Snapchat Notify is an experimental macOS app that watches **Snapchat Web** for a
 15. [Build and development](#build-and-development)
 16. [Testing status](#testing-status)
 17. [Other documents](#other-documents)
+18. [License](#license)
 
 ## What it does and does not do
 
@@ -51,7 +52,7 @@ Snapchat Notify is an experimental macOS app that watches **Snapchat Web** for a
 
 ## Install and first launch
 
-1. Unzip `Snapchat Notify.zip` and move **Snapchat Notify.app** to `/Applications`.
+1. Open the downloaded `Snapchat-Notify-<version>.dmg` (from the project's GitHub Releases page once a release is published, or one you built yourself with `sh app/make-dmg.sh`) and drag **Snapchat Notify** onto **Applications**. If you have a `Snapchat Notify.zip` from `sh app/build-app.sh` instead, unzip it and move **Snapchat Notify.app** to `/Applications`. Optionally compare the DMG with the SHA-256 published beside it: `shasum -a 256 -c Snapchat-Notify-<version>.dmg.sha256` in the folder holding both files.
 2. Open it. The app is **ad-hoc signed and not notarized**, so macOS may block the first launch. On macOS 15 the older right-click ▸ Open route is documented by Apple as no longer available for this; if the launch is blocked, go to **System Settings ▸ Privacy & Security**, find the message about Snapchat Notify under *Security*, choose **Open Anyway** and authenticate. Only do this for a copy you built or trust. The first launch can also fail with a generic error 5; if it does, try again after approving it as above.
 3. Closing the window does not stop monitoring, because the background services are separate from the window. The menu bar icon (a bell) gives quick access to status and controls.
 4. **Updating.** Replace the app with the newer one. This does not change the monitoring runtime already installed in the app's folder, and nothing updates that automatically: if Advanced ▸ Diagnostics reports that it differs, review and confirm **Preview runtime update…** yourself (monitoring stops and both services restart during it). See the [user guide](docs/USER-GUIDE.md#7-updating).
@@ -189,7 +190,13 @@ Requires macOS 15+, Xcode 26 or later (for the Icon Composer app icon) and netwo
 sh app/build-app.sh
 ```
 
-This builds a universal app, bundles the Node runtime and helper with a hash manifest, ad-hoc signs it and writes `app/build/Snapchat Notify.zip`. Run the tests with:
+This builds a universal app, bundles the Node runtime and helper with a hash manifest, ad-hoc signs it and writes `app/build/Snapchat Notify.zip`. To package the distributable disk image (needs `python3` and network access for a hash-pinned build-time tool, no account or secrets):
+
+```sh
+sh app/make-dmg.sh
+```
+
+This writes `app/build/Snapchat-Notify-<version>.dmg` and a `.sha256` file, then mounts the image to check its contents and that the app inside still passes `codesign --verify`. See [`docs/RELEASING.md`](docs/RELEASING.md) for releases and the (disabled) notarization path. Run the tests with:
 
 ```sh
 swift test --package-path app --disable-swift-testing
@@ -202,7 +209,7 @@ To cover Intel, repeat both under Rosetta with `arch -x86_64` and an x86_64 `nod
 
 **Verified:** automated Swift and Node tests pass on Apple Silicon and under Intel (Rosetta); the universal build and ad-hoc signature verify; the maintainer reports that testing on a clean macOS 15 virtual machine and on an Intel MacBook Pro passed.
 
-**Not verified:** long-term reliability of detection, behaviour over weeks of uptime, Snapchat changing its web app, every sleep/wake and network-loss combination, the Shortcut input flow end to end, and other macOS versions. Licensing, notarization and automatic updates are not covered.
+**Not verified:** long-term reliability of detection, behaviour over weeks of uptime, Snapchat changing its web app, every sleep/wake and network-loss combination, the Shortcut input flow end to end, and other macOS versions. Notarization and automatic updates are not covered; the release workflow has not yet run (see [`docs/RELEASING.md`](docs/RELEASING.md)).
 
 ## Other documents
 
@@ -215,8 +222,13 @@ Each guide below is kept current with this README; the README is the entry point
 | [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) | Symptom-based fixes, including Gatekeeper, Chrome error 5 and leftovers blocking setup. |
 | [`docs/TRANSFER.md`](docs/TRANSFER.md) | Moving to another Mac or starting over; the older command-line transfer is kept as legacy. |
 | [`docs/REFERENCE.md`](docs/REFERENCE.md) | Technical reference: managed install, runtime updates, profile switch, Phase 3 security changes, and the command-line watcher. |
+| [`docs/RELEASING.md`](docs/RELEASING.md) | Building the DMG, the tag-driven release workflow, and the disabled notarization path. |
 | [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md) | Historical record of the original proof-of-concept observations. |
 | [`RESEARCH.md`](RESEARCH.md) | Historical desk research that preceded the project. |
 | [`CHANGELOG.md`](CHANGELOG.md) | What changed. |
 
 Where an older guide disagrees with this README, the README is current; please report the mismatch.
+
+## License
+
+Snapchat Notify is released under the [MIT License](LICENSE). The app bundles an unmodified Node.js runtime, which has its own license; it is included in the app as `NODE-LICENSE`. Google Chrome is not bundled; the app uses the copy you installed. Snapchat is a trademark of Snap Inc.; this project is unofficial and not affiliated with or endorsed by Snap Inc.
