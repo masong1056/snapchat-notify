@@ -1,6 +1,6 @@
 # Snapchat Web activity detection on macOS
 
-Research date: 2026-11-28. This is desk research only: Snapchat Web was not opened, logged into, inspected, or tested. No detector or automation was implemented.
+Research date: 2026-11-28. This is desk research only: Snapchat Web was not opened, logged into, inspected, or tested. No detector or automation was implemented. **This is a historical document**, written before any implementation; its "insufficient information" verdict predates the experiments in [docs/FEASIBILITY.md](docs/FEASIBILITY.md) and the app described in the [README](README.md), which is the current description of what exists.
 
 ## 1. Executive summary
 

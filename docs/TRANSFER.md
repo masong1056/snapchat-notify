@@ -1,6 +1,30 @@
-# Transfer and fresh setup
+# Moving to another Mac and fresh setup
 
-These are manual, supported steps, not an app-only setup wizard. Run commands only on the indicated Mac. Use a trusted private transfer; configuration and databases contain names and identifiers. Never paste them into a chat. Two SQLite snapshots taken separately are each consistent, but are not an atomic pair: pause discovery, settings changes and contact activity while taking them. Changes after the snapshots stay on the old Mac. The old Mac remains the rollback copy; do not erase it until the new setup is verified.
+How to get Snapchat Notify running on a different Mac, or on a Mac you want to start over on. See the [README](../README.md) for requirements and limits, the [user guide](USER-GUIDE.md) for everyday use, and [privacy](PRIVACY.md) for what the files contain.
+
+## New Mac or fresh start (recommended)
+
+1. Install the app on the new Mac (build it with `sh app/build-app.sh` or copy the ZIP privately) and open it; see [Install and first launch](../README.md#install-and-first-launch). Because the app is ad-hoc signed and not notarized, macOS 15 may block it: use **System Settings ▸ Privacy & Security ▸ Open Anyway** (the right-click ▸ Open route is no longer available for this), and only for a copy you built or trust. If quarantine still blocks a copy you have inspected and trust, the optional command is:
+
+   ```sh
+   xattr -dr com.apple.quarantine "/Applications/Snapchat Notify.app"
+   ```
+
+2. Run the guided four-step setup ([README](../README.md#first-time-setup-four-steps)): sign in to Snapchat yourself in the app's private Chrome window, find and select the person, and optionally pick a Shortcut.
+3. Install the Shortcut you want in the Shortcuts app on that Mac first; Shortcuts are not part of the app and are not copied.
+4. A fresh setup of the current build needs no runtime update.
+
+**What carries over: nothing automatically.** Do not copy browser credentials or the old Mac's LaunchAgent files; their paths and hashes belong to the old machine. People must be selected again (UUID candidates can be re-entered in Advanced ▸ People if you have them). The old Mac keeps its history. Do not run monitoring on both Macs at once for the same person, or you may get double actions; stop the old one first (**Stop** in the app, or **Remove Snapchat Notify data** if you are retiring it; see [Uninstall](../README.md#uninstall)).
+
+**Not verified:** the app has no tested flow for importing a configuration or history from another Mac into a managed install. The legacy procedure below was written for the command-line checkout layout and has not been re-verified against the current app.
+
+**Starting over on the same Mac.** **Remove Snapchat Notify data** (Settings) removes only what the app created, and leaves older setups (an older project folder, `~/SnapChrome`, older LaunchAgent definitions). A leftover older setup can block a fresh setup; the app inspects the Mac, fails closed and changes nothing when it cannot tell. See [troubleshooting](TROUBLESHOOTING.md#an-older-setup-blocks-a-fresh-setup).
+
+## Legacy manual transfer (command-line checkout)
+
+> **Legacy and not re-verified.** The rest of this page describes moving a command-line checkout or older managed install between Macs with shell commands, `install-agent`, a script path and dry runs. These steps predate the guided setup. The app no longer shows dry run or script path, and a restored legacy checkout is classified by the app as an existing earlier setup (reused if complete). Treat the commands as a reference, not a tested procedure for the current app.
+
+These are manual steps, not an app-only setup wizard. Run commands only on the indicated Mac. Use a trusted private transfer; configuration and databases contain names and identifiers. Never paste them into a chat. Two SQLite snapshots taken separately are each consistent, but are not an atomic pair: pause discovery, settings changes and contact activity while taking them. Changes after the snapshots stay on the old Mac. The old Mac remains the rollback copy; do not erase it until the new setup is verified.
 
 ## App build and prerequisites
 
@@ -16,7 +40,7 @@ These are manual, supported steps, not an app-only setup wizard. Run commands on
    open app/build
    ```
 
-3. **Other Mac:** Requires macOS 15+, Google Chrome in `/Applications`, a logged-in GUI session, an independently installed Node 22.13+ at a stable path, the same source revision, and the intended Shortcut installed and authorized in Shortcuts. A script configured on the old Mac must also exist at an appropriate absolute path or be changed. Extract the ZIP and use Finder to quit and replace `/Applications/Snapchat Notify.app`. The app is ad-hoc signed, not notarized: right-click **Open** and confirm if macOS offers it. Only after inspecting and trusting your build, if quarantine blocks it, the optional command is:
+3. **Other Mac:** Requires macOS 15+, Google Chrome in `/Applications`, a logged-in GUI session, an independently installed Node 22.13+ at a stable path, the same source revision, and the intended Shortcut installed and authorized in Shortcuts. A script configured on the old Mac must also exist at an appropriate absolute path or be changed. Extract the ZIP and use Finder to quit and replace `/Applications/Snapchat Notify.app`. The app is ad-hoc signed, not notarized: on macOS 15 use **System Settings ▸ Privacy & Security ▸ Open Anyway** (right-click ▸ Open is no longer available for this). Only after inspecting and trusting your build, if quarantine blocks it, the optional command is:
 
    ```sh
    xattr -dr com.apple.quarantine "/Applications/Snapchat Notify.app"
@@ -72,9 +96,9 @@ These are manual, supported steps, not an app-only setup wizard. Run commands on
 
 12. **Rollback:** If the new Mac has not been migrated, stop it and use its checkout's `node helper/cli.js uninstall-agent` only if ownership checks pass. If migration or update is pending, use its in-app recovery; do not manually overwrite plists. For completed managed migration, see the cautious manual rollback in the [reference](REFERENCE.md). Keep both Macs' data: later records are not automatically merged. After confirming the new watcher is stopped, start the original Mac's owned agents from its app and verify; do not run both concurrently.
 
-## Brand-new setup
+## Legacy brand-new setup (command-line)
 
-There is no fresh-install wizard and the app cannot determine a verified person ID for you. Install the app and prerequisites above and obtain the source checkout. Stop any manual watcher and dedicated Chrome before installing agents.
+This is the older command-line route. For a new setup with the current app, use the guided setup above instead; there is a guided setup now, but it creates a managed install, not a checkout. Stop any manual watcher and dedicated Chrome before installing agents.
 
 1. **Other Mac:** Create a private config only if one does not already exist:
 
@@ -98,4 +122,4 @@ There is no fresh-install wizard and the app cannot determine a verified person 
 
 4. **Other Mac:** Sign in, choose the checkout in the app and explicitly start contact discovery. Have a cooperating person send a notification; if an observed name appears, independently verify it and choose it in Settings. Selection confirms the underlying candidate, but it is not proof of identity. If it does not appear, do not guess or enable triggers. Then configure and test a Shortcut with dry run before deliberately enabling it. This name-based bootstrap path is supported by the current validation and selection code but has not been live-tested on a fresh Mac.
 
-The [watcher setup](REFERENCE.md#setup-and-run-on-the-pro) also describes the existing manual Chrome and CLI shape-diagnostic workflow. Stop manual processes before `install-agent`. Optional migration is separate. A future onboarding wizard would need explicit target verification, config and permissions guidance, safe owned-agent installation and recovery; it does not exist today.
+The [watcher setup](REFERENCE.md#setup-and-run-on-the-pro) also describes the existing manual Chrome and CLI shape-diagnostic workflow. Stop manual processes before `install-agent`. Optional migration is separate.

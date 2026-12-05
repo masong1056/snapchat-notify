@@ -1,5 +1,7 @@
 # Detection proof-of-concept feasibility
 
+> **Historical document.** This records the original proof-of-concept observations and the early native-app stages as they stood when it was written. It is kept as an accurate record of what was observed and what was untested **at that time**; statements here such as "has not yet been live-tested" or "the developer has not run the helper" describe that earlier point and are **not** a current status. For how the current app works see the [README](../README.md) and the [user guide](USER-GUIDE.md); for the current testing status see the README's [Testing status](../README.md#testing-status); for the original desk research see [RESEARCH.md](../RESEARCH.md). The "Pro" below is the author's own Mac, and `~/SnapChrome` is the older browser profile of the command-line setup (a fresh app install uses a private profile instead).
+
 ## Observed by the user
 
 In the user's controlled manual test with two alternate senders, each conversation row had matching `title-<UUID>` and `status-<UUID>` references in `aria-labelledby`, and a `time[datetime]`. The UUID differed per conversation and stayed the same across a page refresh and full Chrome relaunch while still logged in. The observed status labels were `New Chat`, `New Snap`, `New chats and snaps`, `Calling`, `Missed call`, and `Received`. A viewed missed call still displayed `Missed call`.

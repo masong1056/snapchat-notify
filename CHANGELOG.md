@@ -1,5 +1,9 @@
 # Changelog
 
+- **Guides refresh:** Rewrote the guides in `docs/` (user guide, privacy, troubleshooting, transfer, reference) to match the current app, marked the feasibility note and the original research as historical, and linked every guide from the README.
+- **Docs and Help:** Rewrote the README as the single guide, added an in-app Help window (Help menu), and marked the older guides in `docs/` as superseded (superseded notices since replaced by the guides refresh).
+- **People fix:** A person added by conversation signal (Advanced) now appears in People and the Overview before any name has been observed, with a neutral label.
+
 - **Stage 4:** Clarified guides and safe transfer limits; added About information, app icon, keyboard navigation, and clearer screen states.
 - **Stage 3:** Added optional managed runtime migration and recoverable updates, local contact naming and opt-in discovery, and Simple/Advanced presentation.
 - **Earlier:** Added the experimental Chrome notification watcher, local history, automation, and user LaunchAgents.

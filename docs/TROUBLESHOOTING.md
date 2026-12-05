@@ -1,11 +1,60 @@
 # Troubleshooting
 
-- **Healthy but no activity:** A healthy hook does not verify sign-in or delivery. Open Snapchat Web in the dedicated `~/SnapChrome` Chrome profile and sign in manually. Verify notification permissions and use a cooperating contact; Snapchat changes and disconnected periods may still be missed.
-- **Agents not loaded:** User LaunchAgents require the same user's logged-in `gui/<uid>` session. Logging in via SSH alone is insufficient. Start from the app after GUI login, or use the [supported installation](TRANSFER.md). Ownership or changed-plist errors must be resolved rather than bypassed.
-- **Migration or runtime update interrupted:** Use the app's **Recover migration** or **Recover runtime update** button. Keep the retained backups and do not start a second watcher. If recovery fails, copy only the sanitized diagnostic and preserve all files; do not overwrite changed plists.
-- **SQLite backup / WAL error:** A stopped WAL database may not open read-only if its sidecars are missing, including on macOS 15's SQLite. The app's migration and update copy the stopped database and applicable sidecars to a private snapshot, verify stability, and open only the copy read-write. Do not write to the source or copy a live DB/WAL pair as a backup. See [transfer](TRANSFER.md) for a live SQLite backup; if it fails, stop and preserve the original files for diagnosis.
-- **Contact missing during discovery:** Confirm the persistent indicator and expiry. In Advanced Diagnostics use **Read discovery diagnostic** and **Copy discovery diagnostic**. It reports categories, booleans and row counts, not title, UUID, tag or body. A null event only means none was captured in the current window. Candidates are not verified person IDs, and discovery may miss events.
-- **Settings fail:** Review the displayed error and copy the sanitized Settings diagnostic. The app refuses stale configuration or agents it cannot verify. Apply restarts the watcher and may miss activity.
-- **History missing:** The SQLite database can be unavailable or have gaps; events may fall back to private JSONL. The [reference](REFERENCE.md) describes cautious preservation and import of the original JSONL. Sanitized exports cannot be re-imported.
+Symptom-based help. Start with the [README](../README.md) for what the app can and cannot do; see also the [user guide](USER-GUIDE.md), [privacy](PRIVACY.md) and [technical reference](REFERENCE.md). Where a fix is a known mitigation rather than a proven cure, it says so.
 
-Share only reviewed sanitized diagnostics. Never paste names, UUIDs, notification titles or bodies, config, databases or raw logs.
+## Healthy, but no activity arrives
+
+A healthy status only means the private Chrome responded and the Snapchat page recently reported connected. It does not verify that you are signed in or that Snapchat delivers notifications.
+
+1. Open Snapchat Web **from the app** (Overview or Settings) and confirm you are signed in. If Snapchat signed you out, sign in again; detection can stop without the app knowing.
+2. Check that Snapchat's own notifications work in that browser window.
+3. Test with a cooperating contact, with the right person selected in **People**. Confirm Chat, Snap, Calling or Missed call is ticked in **Settings**.
+4. Remember the limits: activity in a gap, while the Mac sleeps or while the window is signed out is not recovered.
+
+## Services not running
+
+The two background services (Chrome and the watcher) need your logged-in desktop session; an SSH login alone is not enough. Use **Start** in the app or menu bar after login. If macOS lists them in its login or background item settings, that is expected. Ownership or changed-file errors must be resolved, not bypassed; the app refuses to act on files whose ownership it cannot verify.
+
+## Setup, update, move, profile switch or removal was interrupted
+
+Use the recovery action the app offers (for example **Recover runtime update**, **Recover migration**, **Recover profile switch**, or resuming removal). Keep the retained backups and **do not start a second watcher meanwhile**. If recovery fails, copy only the sanitized diagnostic and preserve all files; do not overwrite changed LaunchAgent files. For an interrupted first setup, the app offers to continue and keeps what it already created.
+
+## An older setup blocks a fresh setup
+
+The app inspects the machine before offering setup and **fails closed**: it looks for its own folder, its two LaunchAgent files and older leftovers (an older project folder and `~/SnapChrome`). If it finds a complete earlier setup it reuses it; if what it finds is incomplete or unclear, it changes nothing and does not start a second setup. **Remove Snapchat Notify data** deliberately leaves older setups alone, so they must be reviewed by hand. See [Existing setups](../README.md#existing-setups). Do not delete anything you still need, and note that removing `~/SnapChrome` signs that browser out of Snapchat.
+
+## Gatekeeper blocks the app, or the first launch fails
+
+The app is ad-hoc signed and not notarized. On macOS 15, use **System Settings ▸ Privacy & Security ▸ Open Anyway** for the app; Apple documents that the older right-click ▸ Open route is no longer available for this. A generic **error 5** on the very first launch can occur; try again after approving it. Approve only a copy you built or trust. See [Install and first launch](../README.md#install-and-first-launch).
+
+## Chrome shows "Aw, Snap! Error code: 5"
+
+Seen once on a fresh virtual machine. A mitigation (waiting for the page to finish loading before attaching) was added and one later run succeeded, which does not prove it cannot recur. If it appears, reload the page or use **Restart** in the app. The cause is not established.
+
+## macOS says "node" was prevented from modifying apps
+
+Seen on a fresh virtual machine with an earlier build and not seen again after a later change; it was not investigated further, and the cause is not established. Never grant broad access to dismiss it, and do not follow advice to grant Full Disk Access or App Management for this app.
+
+## A person is not listed while finding
+
+Make sure finding is still on (the indicator and expiry are shown) and have them send something. Finding can miss notifications, and candidates are not verified identities. In Advanced ▸ Diagnostics, **Read discovery diagnostic** and **Copy discovery diagnostic** report categories, booleans and counts, not titles, UUIDs, tags or bodies. A person you added by UUID in Advanced appears as "Unnamed person N" until activity from that conversation is seen while finding is on.
+
+## Settings will not apply
+
+Read the displayed message. The app refuses stale or unverifiable configuration, and a settings file changed elsewhere, rather than overwrite it; reload and try again. Apply restarts the watcher and can miss activity. After a failed apply it attempts to roll back. If it reports that the backend does not understand the settings, an older installed runtime needs a [runtime update](USER-GUIDE.md#7-updating) (Advanced ▸ Diagnostics). You can copy the sanitized **Settings** diagnostic.
+
+## My Shortcut did not run
+
+The app cannot verify that a Shortcut will run and has no test button. Check **Automatic actions** is on (it is on once a Shortcut is chosen), that the right Shortcut is chosen, that the person's activity type is enabled, and that the Shortcut works when run from the Shortcuts app. A Shortcut that needs approval or interaction may not complete unattended. Cooldown suppresses repeats per person and activity type. A notification matching more than one watched person is ambiguous and runs nothing.
+
+## History is missing or has gaps
+
+The SQLite history can be unavailable or have gaps; events may fall back to private JSONL files. History is kept 30 days by default. The [reference](REFERENCE.md) describes cautious preservation and import of the original JSONL; sanitized exports cannot be re-imported. Gaps are recorded with approximate start times.
+
+## SQLite backup or WAL error during an update or move
+
+A stopped WAL database may not open read-only if its sidecar files are missing. The app copies the stopped database and its sidecars to a private snapshot, verifies they are stable, and opens only the copy. Do not write to the source or copy a live database and WAL as a backup. If a backup fails, stop and preserve the original files for diagnosis.
+
+## Sharing diagnostics
+
+Share only reviewed, sanitized output. Never paste names, UUIDs, notification titles or bodies, configuration, databases or raw logs. Exports and **Copy diagnostic details** leave out names, IDs and Shortcut names, but read them first.

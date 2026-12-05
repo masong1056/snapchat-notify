@@ -1,35 +1,77 @@
 # User guide
 
-## Everyday use
+A task-by-task guide to using Snapchat Notify. The [README](../README.md) is the entry point and the source for what the app does, its requirements and its limits; this guide does not repeat them in full. The in-app **Help ▸ Snapchat Notify Help** is a shorter summary of the same things. Related: [privacy](PRIVACY.md), [troubleshooting](TROUBLESHOOTING.md), [moving to another Mac](TRANSFER.md), [technical reference](REFERENCE.md).
 
-The app controls an already configured watcher and its two owned LaunchAgents; it does not install them. See [fresh setup and transfer](TRANSFER.md). Closing the app leaves monitoring running. Agents run only in a logged-in macOS GUI session; no component prevents sleep.
+> **Limits, briefly.** Detection is best-effort and can miss activity. A healthy status does not prove you are signed in or that every activity was delivered. Nothing runs while the Mac sleeps, is shut down or logged out. Do not rely on it for anything important or safety-related. Details: [README](../README.md#status-gaps-and-limits).
 
-**Simple** is the default, including for existing installs. Overview shows recent monitoring checks, selected people, activity and Shortcut result, plus Start, Stop, Restart and Open Snapchat Web. People and basic settings are available. **Advanced** adds Activity, Diagnostics, migration, runtime updates, recovery and detailed settings. Switch modes using the sidebar selector; this changes presentation only and retains unapplied edits. If a section is unavailable in the new mode, Overview is selected.
+## 1. Install and open the app
 
-Warnings and recovery remain visible in Simple. **Review in Advanced** opens the relevant screen; pending recovery also offers a direct recovery action. Discovery's active indicator and expiry appear in both modes. Status cannot verify Snapchat sign-in or delivery.
+Follow [Install and first launch](../README.md#install-and-first-launch). Because the app is ad-hoc signed and not notarized, macOS 15 may block it the first time; the supported route is **System Settings ▸ Privacy & Security ▸ Open Anyway**. A generic "error 5" on the first launch can happen; try again after approving it. Only approve a copy you built or trust.
 
-In the Navigate menu, Command-R refreshes, Command-Shift-S selects Simple, and Command-Shift-A selects Advanced; Command-1 through Command-5 open Overview, People, Settings, Activity and Diagnostics. Activity and Diagnostics switch to Advanced when necessary. About Snapchat Notify shows the version/build and notes the ad-hoc signature.
+## 2. First-time setup
 
-## People and settings
+On a Mac with no earlier setup, the app shows a guided setup with four steps (the top says "Step N out of 4"):
 
-Nickname the current target in People, or explicitly enable discovery for 10 minutes, one hour or 24 hours. Discovery expires even if the app closes and can be stopped early. It may miss notifications. It observes titles and UUID candidates locally; target matching uses the existing candidate match, while non-target discovery needs one candidate in the notification tag. These are **not verified person IDs**, and groups can be ambiguous. Multiple names or candidates are flagged; duplicates receive numbered display labels. The command-line `watch --discovery` shape diagnostic is separate and does not enable name discovery.
+1. **Welcome and review.** Read what will be created, then choose **Set up**.
+2. **Sign in to Snapchat.** Choose **Open Snapchat**, sign in yourself in the new Chrome window, then choose **I signed in — check connection**. The check covers the browser connection only; it cannot confirm you are signed in.
+3. **Choose someone to watch.** Choose **Find people**, ask the person to send something while it runs (up to 10 minutes), then pick them and confirm. You can continue without a person, but nothing is watched until you add one in People.
+4. **Add a Shortcut (optional).** Pick one, or skip and add it later in Settings.
 
-In Settings, add up to 10 observed people, confirm each conversation signal, and turn them on or off or remove them. Advanced also allows adding a UUID candidate manually. All selected people share the same Shortcut, script and event filters; there are no per-person actions. A notification matching multiple watched candidates is treated as ambiguous and does not trigger an action. Cooldowns are per person and activity type; duplicate events are still suppressed globally. A name-only legacy target must be removed and re-added from observed people before changing the list.
+If setup is interrupted, the app offers to continue. If the app finds an earlier setup, it does not run the guided setup; see [Existing setups](../README.md#existing-setups). The README holds the full description of each step and of what the setup creates.
 
-Review and apply the changes. Apply validates the configuration, makes a private backup, and restarts the watcher; activity can be missed during the restart. Failure attempts rollback. Settings reject external changes rather than overwrite them. Discovery itself does not restart the watcher. Existing single-target configurations continue to work until you change the list. Update an existing managed runtime before applying a list change; older backends reject the new format. A downgrade after migration requires an explicit, reviewed recovery of the previous configuration; do not silently discard people. See [privacy](PRIVACY.md) for retention and forgetting.
+## 3. Everyday use
 
-**Shortcut input** is off until you select one or more details in Settings and review and apply the change. The app sends only the selected notification title, activity type, and/or observation time to the configured Shortcut as JSON text; message text is never included. A title can be missing or may not identify a person. Your Shortcut controls how it uses or stores the input. Existing history and separately enabled discovery or raw capture retain data according to their own settings. The input is not sent to scripts or during dry runs.
+Closing the window does not stop monitoring: the two background services are separate from the window, and the menu bar bell icon gives quick access to status and controls. They run only in a logged-in desktop session.
 
-In Shortcuts, accept text input, add **Get Dictionary from Input**, then use **Get Dictionary Value** with the keys `sender`, `activity`, and/or `time`. Handle an absent `sender` and use the values in a Text or notification action. The time is an ISO 8601 timestamp. This input flow has not yet been verified on macOS 15. Update an existing managed runtime before applying these settings; replacing the app alone is not enough.
+- **Simple** (default) has **Overview**, **People** and **Settings**. **Advanced** adds **Activity** and **Diagnostics** and a few extra settings. Switch using the sidebar selector; it only changes what is shown and keeps unapplied edits.
+- **Overview** shows a plain-language headline, whether the browser and Snapchat page responded, how many people are selected and recent activity. **Start**, **Stop**, **Restart** and **Open Snapchat Web** are here; stopping or restarting can miss activity. **Open Snapchat Web** only works when the app can verify that the browser is its own.
+- Warnings and recovery notices stay visible in Simple. **Review in Advanced** opens the relevant screen.
+- Keyboard: Command-R refresh; Command-Shift-S Simple; Command-Shift-A Advanced; Command-1 to 5 open Overview, People, Settings, Activity, Diagnostics.
 
-Start and Stop load or unload the two owned agents; Stop leaves their plists installed for the next login. Restart restarts both and may miss activity. Open Snapchat Web uses the existing dedicated browser only if its loopback endpoint and profile can be verified. No app control installs agents or creates a second supervisor.
+## 4. People
 
-## Migration and updates
+Open **People**.
 
-In Advanced Diagnostics, **Move to managed runtime** explicitly copies a healthy existing checkout setup to `~/Library/Application Support/SnapchatNotify`. Review the preview and back up the source and both SQLite databases first. The original checkout stays in place. The app backs up ownership files, replaces and restarts the same two agents, and checks recovery. The transition can miss activity.
+- **Nickname** a person, or choose **Find people** for 10 minutes, 1 hour or 24 hours to list conversations the app sees while it runs. Finding expires even if the app closes and can be stopped early. It can miss notifications.
+- **Select** up to 10 people. All selected people share the same Shortcut and activity filters; there are no per-person actions. A notification that matches more than one watched person is ambiguous and does not run anything.
+- Matching uses titles and conversation signals (UUID candidates). These are **not verified identities**, and group chats can be ambiguous.
+- **Advanced only: Add UUID candidate…** lets you enter a conversation signal by hand. The person appears in the list and in the Overview right away as "Unnamed person N" (or the optional name you typed), marked as not seen yet. A real name only appears once activity from that conversation is seen while finding people is on; the app never invents one. This still goes through review and apply like any other change.
+- **Forget** and **Forget all** delete saved names and observations. See [privacy](PRIVACY.md) for retention.
 
-Replacing the app does not update an already managed runtime. If Diagnostics reports a different runtime and an update is desired, first take private SQLite-consistent backups, then use **Preview runtime update**, review files and schemas, and confirm. The updater retains private runtime, agent and database backups, stops both agents, swaps and checks the runtime, and attempts rollback on failure. When a schema changes, rollback restores the relevant database backup; later records are not merged. An interrupted migration or update blocks controls and offers its recovery action. Do not start another watcher while recovering. See [troubleshooting](TROUBLESHOOTING.md) and the [detailed reference](REFERENCE.md).
+## 5. Settings
 
-## Limits
+Changes are reviewed and then **applied**. Applying checks the configuration, keeps one private backup, restarts the watcher (activity can be missed meanwhile) and rolls back on failure. If the settings file changed elsewhere, the app asks you to reload rather than overwrite it.
 
-The watcher sees notification API calls, not all Snapchat activity. `signed_in` is always unknown; a healthy status does not prove sign-in, delivery or correct identity. No alerts can be sent while the Mac or watcher is down, and no component prevents sleep. Chrome, network, Snapchat changes and watcher restarts can cause gaps; gap start times are approximate. A logged-in GUI session is required. Test independently with a cooperating contact; do not rely on this for consequential actions.
+- **Watched people** and **Your Shortcut**.
+- **Automatic actions** is the switch that lets the app run your Shortcut for real when matching activity is detected. It turns on when you choose a Shortcut and stays off if you skipped one. There is no test or "dry run" mode in the app, so try your Shortcut in the Shortcuts app first.
+- **Activity to watch**: Chat, Snap, Calling, Missed call.
+- **Shortcut input**: optional details passed to your Shortcut (see below).
+- **Advanced only**: cooldown and timeout for the Shortcut, and the gap threshold. Defaults are in the [README](../README.md#settings).
+- **Remove Snapchat Notify data**: see [Uninstall](#8-uninstall).
+
+Older setups can still carry a script path or a test-mode switch in their configuration. The app no longer shows them; an existing script keeps being used until you choose a Shortcut, which replaces it, and the app warns without printing the path if such a script is writable by others. Alerts for gaps still exist internally; they have no screen.
+
+### Choosing and using a Shortcut
+
+Pick from the list the app reads from the Shortcuts app. If it cannot read the list, type the exact name. Shortcut names are never written to logs or exported settings. The app cannot verify that a Shortcut will run, and a Shortcut that needs approval or interaction may not complete unattended.
+
+**Shortcut input is off by default.** If you turn it on in Settings you can pass the sender title, the activity type and the time as JSON text; message text is never sent. In Shortcuts, accept text input, add **Get Dictionary from Input**, then **Get Dictionary Value** with the key `sender`, `activity` or `time`. A sender can be missing, so handle that case. This input flow has not been verified end to end on macOS 15.
+
+## 6. Activity and Diagnostics (Advanced)
+
+**Activity** lists recent detections: type, time, whether a selected person matched and whether a Shortcut ran; message text is not part of normal history, which is kept for 30 days by default. **Diagnostics** shows service health and holds recovery and maintenance actions, including **Copy diagnostic details** (sanitized, but still read it before sharing) and the runtime and profile actions below. Gap periods, when Snapchat could not be seen, are recorded and their start times are approximate.
+
+## 7. Updating
+
+- **The app.** Quit it, replace **Snapchat Notify.app** with the new one and open it. Your files are kept, and the background services keep running while the window is closed. Approve the new copy through Open Anyway if macOS asks again.
+- **The monitoring runtime.** The app bundles a copy of the helper and Node. Installing a newer app does **not** change the copy already installed in your private folder. **Nothing updates it automatically.** When Diagnostics reports that the bundled and installed runtimes differ, use **Preview runtime update…**, review it and confirm **Update**. Monitoring stops during the update and activity can be missed; both services (including the private Chrome window) restart. Check the Snapchat page afterwards, because whether the sign-in always survives that restart is not verified. Screen-only changes need no runtime update; helper changes do. A fresh setup of a newer build needs none. Details and refusal rules: [reference](REFERENCE.md#managed-runtime-updates).
+- **An older Chrome profile.** An older install may show **Review new Chrome profile…** in Diagnostics. It creates a new empty profile and you sign in again; the old `~/SnapChrome` profile is never touched. See [reference](REFERENCE.md#profile-switch-older-installs).
+- If an update, move or profile switch is interrupted, use the recovery action offered and do not start another watcher meanwhile.
+
+## 8. Uninstall
+
+At the bottom of Settings, **Remove Snapchat Notify data** (managed installs only) stops monitoring and deletes the app's own files, services' definitions and private Chrome profile, and clears its preferences. You are signed out of Snapchat in that browser. It offers a settings-only export first and waits for confirmation. It leaves the app itself (drag it to the Trash), your Shortcuts, regular Chrome, caches and any older setup, including `~/SnapChrome`, which you must review by hand. A leftover older setup can stop a fresh setup from being offered. See [Uninstall](../README.md#uninstall) and [troubleshooting](TROUBLESHOOTING.md#an-older-setup-blocks-a-fresh-setup).
+
+## 9. When something looks wrong
+
+See [troubleshooting](TROUBLESHOOTING.md). A short version: confirm you are signed in by opening Snapchat Web from the app, check that Snapchat's own notifications work in that browser, and test with a cooperating contact.
