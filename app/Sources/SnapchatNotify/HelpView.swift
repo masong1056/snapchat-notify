@@ -40,7 +40,7 @@ enum HelpContent {
         HelpTopic(id: "privacy", title: "Privacy",
                   body: "Nothing is sent anywhere by the app and there’s no telemetry. The app is ad-hoc signed and not notarized by Apple, so macOS may need you to choose Open Anyway in Privacy & Security on first launch."),
         HelpTopic(id: "more", title: "More details",
-                  body: "The full guide is the README.md file in the project folder. It isn’t published online."),
+                  body: "The full guide is the README.md file in the project folder, with more guides in its docs folder. They are also in the project’s GitHub repository (github.com/masong1056/snapchat-notify)."),
         HelpTopic(id: "where", title: "Where things are stored",
                   body: "App data is under ~/Library/Application Support/SnapchatNotify/. Outside it, the app keeps two background-service files in ~/Library/LaunchAgents, its preferences, and short-lived temporary files. Chrome and macOS may keep caches elsewhere. The README lists all of these. Advanced mode also has Diagnostics for detailed status.",
                   advancedOnly: true),
