@@ -203,6 +203,7 @@ struct SettingsView: View {
                 }
                 Button("Reload settings") { load() }.disabled(model.busy)
             }
+            UpdatesSection()
             UninstallSection()
           }.frame(width: geometry.size.width, alignment: .leading)
         }

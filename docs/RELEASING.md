@@ -29,15 +29,45 @@ How the window is made:
 
 ## Release checklist
 
-1. Set the new version in `app/Info.plist` (`CFBundleShortVersionString` and `CFBundleVersion`) and add a `CHANGELOG.md` entry.
+1. Set the new version in `app/Info.plist` (`CFBundleShortVersionString`, and `CFBundleVersion` as a whole number higher than the previous release; Sparkle compares the latter) and add a `CHANGELOG.md` entry.
 2. Run the tests on Apple Silicon and under Rosetta (see the README, Build and development). The release workflow does not run the tests.
 3. Merge to `main`, then tag and push: `git tag v<version>` and `git push origin v<version>`. The tag must equal `v` plus the Info.plist version, or the workflow stops.
-4. The **Release** workflow (`.github/workflows/release.yml`) builds the universal app, makes the DMG, checks the SHA-256 file and creates a GitHub Release with the DMG and the `.sha256` file attached. The release is a **draft** until you publish it, unless the repository variable `RELEASE_PUBLISH` is `true`.
+4. The **Release** workflow (`.github/workflows/release.yml`) builds the universal app, makes the DMG, checks the SHA-256 file and creates a GitHub Release with the DMG and the `.sha256` file attached, plus the update zip and `appcast.xml` when the `SPARKLE_ED_PRIVATE_KEY` secret exists (see Updates below). The release is a **draft** until you publish it, unless the repository variable `RELEASE_PUBLISH` is `true`.
 5. Download the DMG from the draft, open it, install, and check the first launch before publishing.
 
 Running the workflow by hand (Actions ▸ Release ▸ Run workflow) only builds and uploads the files as a workflow artifact; it creates no release. It must be on the default branch to appear in that list.
 
 GitHub-hosted macOS runners are billed at a higher rate than Linux ones for private repositories; public repositories are free.
+
+## Updates (Sparkle)
+
+The app checks `https://github.com/masong1056/snapchat-notify/releases/latest/download/appcast.xml` (`SUFeedURL` in `app/Info.plist`). GitHub resolves `latest` to the newest release that is **not** a draft or pre-release, so an update is only offered after you publish a release. Each release carries the DMG (for new installs) and a zip plus `appcast.xml` (for the updater).
+
+**Keys.** Sparkle verifies every update with an EdDSA (ed25519) key pair. The public half is `SUPublicEDKey` in `app/Info.plist`. The private half is in the maintainer's login keychain under the account `snapchat-notify-release` and, for CI, in the repository secret `SPARKLE_ED_PRIVATE_KEY`. It must never be committed, printed or pasted anywhere. If it is lost, installed copies can never be updated again (they only accept the old public key) and people must reinstall by hand. If it leaks, replace the key pair and ship a new public key by hand.
+
+To store the key as a secret, build once (so `swift build` fetches Sparkle's tools), export the key to a private temporary file, upload it, then delete the file:
+
+```sh
+app/.build/artifacts/sparkle/Sparkle/bin/generate_keys --account snapchat-notify-release -x "$HOME/sparkle-private.key"
+```
+
+```sh
+gh secret set SPARKLE_ED_PRIVATE_KEY < "$HOME/sparkle-private.key"
+```
+
+```sh
+rm -P "$HOME/sparkle-private.key"
+```
+
+**Per release.** `CFBundleVersion` is what Sparkle compares, so it must be a whole number that is higher than the previous release; increase it together with `CFBundleShortVersionString`. `app/make-appcast.sh` refuses anything else. The workflow then runs `sh app/make-appcast.sh`, which zips the signed app (`ditto`, keeping the parent folder), signs the zip with the key from `SPARKLE_ED_PRIVATE_KEY` (passed to `sign_update` on stdin, never on a command line) and writes a one-item `appcast.xml` pointing at the release's zip. The first release with an updater must be a new version (1.1.0, build 2 or higher): 1.0.0 has no updater and its users install 1.1.0 by hand once.
+
+**Without the secret** the workflow still builds and attaches the DMG; the appcast step logs a notice, no zip or `appcast.xml` is attached, and installed copies are not offered that release. Publishing a release without `appcast.xml` makes update checks fail with an error for everyone until the next release has one, because `latest` points at it.
+
+**Nested code signing.** `app/build-app.sh` copies `Sparkle.framework` into `Contents/Frameworks` and signs, inside-out and without `--deep`: the two XPC services, the `Autoupdate` helper, `Updater.app`, the framework, and finally the app. With a Developer ID identity these use the hardened runtime and a secure timestamp. The final `codesign --verify --deep --strict` is a check only.
+
+**Private repository.** While the repository is private, release assets need a signed-in GitHub account, so other people's copies cannot fetch the appcast or the zip and their update check fails. Updates work for others only once the repository (or at least its releases) is public.
+
+**Tested:** one update from a 1.0.0 test build to a 1.0.1 (build 2) test build on Apple Silicon, using a local web server, a throwaway key and the real Sparkle download, verify and install-on-quit steps; the updated app passed `codesign --verify --deep --strict`. **Unverified:** a real download from GitHub, clicking through Sparkle's update window, Gatekeeper behaviour for the updated copy, Intel hardware, and the workflow run with the real secret (it has only been checked as YAML and by running `make-appcast.sh` locally).
 
 ## Notarization (disabled)
 

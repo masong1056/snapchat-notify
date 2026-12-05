@@ -13,5 +13,14 @@
     <key>CFBundleVersion</key><string>1</string>
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
+    <!-- Sparkle updates. The feed is the appcast attached to the latest GitHub Release. Only the public key is here;
+         the private key is a GitHub Actions secret (see docs/RELEASING.md). -->
+    <key>SUFeedURL</key><string>https://github.com/masong1056/snapchat-notify/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>R9bnJGevWh7XF4muZyOOciPn+q6RGqr23brr6aUezuk=</string>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUAutomaticallyUpdate</key><false/>
+    <key>SUAllowsAutomaticUpdates</key><false/>
+    <key>SUSendProfileInfo</key><false/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
 </dict>
 </plist>

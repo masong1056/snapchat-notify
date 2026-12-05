@@ -963,9 +963,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 struct SnapchatNotifyApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var model = AppModel()
+    @StateObject private var updater = AppUpdater()
     var body: some Scene {
         WindowGroup("Snapchat Notify", id: "main") {
-            MainView().environmentObject(model)
+            MainView().environmentObject(model).environmentObject(updater)
                 .frame(minWidth: 760, minHeight: 540)
                 .preferredColorScheme(model.fixtureAppearance)
                 .onAppear { appDelegate.model = model }
@@ -982,6 +983,7 @@ struct SnapchatNotifyApp: App {
                     ])
                     NSApplication.shared.activate(ignoringOtherApps: true)
                 }
+                CheckForUpdatesButton(updater: updater)
             }
             CommandMenu("Navigate") {
                 Button("Refresh") { Task { await model.refresh() } }

@@ -5,7 +5,8 @@ name: Release
 #
 # The default path is ad-hoc signed and needs no secrets. Notarization is off unless the repository variable
 # NOTARIZE is set to "true" (see docs/RELEASING.md). Releases are created as drafts unless the repository
-# variable RELEASE_PUBLISH is "true".
+# variable RELEASE_PUBLISH is "true". If the secret SPARKLE_ED_PRIVATE_KEY is set, the run also attaches the
+# signed update archive and appcast.xml that the app's built-in updater reads; without it those are skipped.
 on:
   push:
     tags:
@@ -85,6 +86,19 @@ jobs:
           cd app/build
           shasum -a 256 -c "Snapchat-Notify-${{ steps.version.outputs.version }}.dmg.sha256"
 
+      - name: Build the signed update archive and appcast
+        id: appcast
+        env:
+          SPARKLE_ED_PRIVATE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY }}
+        run: |
+          if [ -z "$SPARKLE_ED_PRIVATE_KEY" ]; then
+            echo "::notice::SPARKLE_ED_PRIVATE_KEY is not set. Skipping the update archive and appcast; the release will contain the DMG only and installed copies will not be offered this version."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          else
+            sh app/make-appcast.sh
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Remove signing material
         if: always()
         run: |
@@ -98,6 +112,8 @@ jobs:
           path: |
             app/build/Snapchat-Notify-${{ steps.version.outputs.version }}.dmg
             app/build/Snapchat-Notify-${{ steps.version.outputs.version }}.dmg.sha256
+            app/build/Snapchat-Notify-${{ steps.version.outputs.version }}.zip
+            app/build/appcast.xml
           if-no-files-found: error
 
       - name: Create the GitHub Release
@@ -106,6 +122,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
           PUBLISH: ${{ vars.RELEASE_PUBLISH }}
+          UPDATE_SIGNED: ${{ steps.appcast.outputs.signed }}
         run: |
           DMG="app/build/Snapchat-Notify-$VERSION.dmg"
           SUM=$(cut -d ' ' -f 1 "$DMG.sha256")
@@ -130,6 +147,12 @@ jobs:
           } > "$RUNNER_TEMP/notes.md"
           DRAFT="--draft"
           [ "$PUBLISH" != "true" ] || DRAFT=""
-          gh release create "$GITHUB_REF_NAME" "$DMG" "$DMG.sha256" \
+          set -- "$DMG" "$DMG.sha256"
+          if [ "$UPDATE_SIGNED" = "true" ]; then
+            set -- "$@" "app/build/Snapchat-Notify-$VERSION.zip" "app/build/appcast.xml"
+          else
+            echo "::warning::No update archive or appcast attached (SPARKLE_ED_PRIVATE_KEY not set). Installed copies will not see this release as an update."
+          fi
+          gh release create "$GITHUB_REF_NAME" "$@" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Snapchat Notify $VERSION" \
             --notes-file "$RUNNER_TEMP/notes.md" $DRAFT
