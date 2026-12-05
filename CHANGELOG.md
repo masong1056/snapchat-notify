@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.0.0
+
+- **Version 1.0.0:** The app version is now `1.0.0` (was `1.0`) so the release tag `v1.0.0` matches `app/Info.plist`, which the release workflow requires. This is the first tagged release. The DMG is now named `Snapchat-Notify-1.0.0.dmg`.
 - **DMG polish:** Pinned `dmgbuild` 1.6.7, which no longer writes the background bookmark that newer Finder versions can ignore (the likely cause of the plain, background-less DMG window). Redesigned the DMG background in the app's yellow look with a clear drag cue and re-centred icons, and made the script check that the Retina image is 144 dpi. The app and helper are unchanged.
 
 - **Release prep:** Added `app/make-dmg.sh` to build a styled, universal-app DMG with a SHA-256 file; an MIT `LICENSE`; a tag-driven GitHub Actions release workflow (ad-hoc signed by default); and an optional, disabled-by-default notarization path (`SIGN_IDENTITY` in `app/build-app.sh`, `NOTARIZE=1` in the DMG script). Added `docs/RELEASING.md`. The app and helper are unchanged.
