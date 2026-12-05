@@ -1,6 +1,10 @@
 # Privacy and local data
 
-What the app reads, what it stores and for how long, and how to remove it. The [README](../README.md#privacy-and-security) has the short version; this page has the detail. Related: [user guide](USER-GUIDE.md), [troubleshooting](TROUBLESHOOTING.md), [technical reference](REFERENCE.md). There is **no telemetry**: the app adds no analytics, tracking or crash reporting and has no server. Chrome and Snapchat still talk to their own services as they normally do.
+What the app reads, what it stores and for how long, and how to remove it. The [README](../README.md#privacy-and-security) has the short version; this page has the detail. Related: [user guide](USER-GUIDE.md), [troubleshooting](TROUBLESHOOTING.md), [technical reference](REFERENCE.md). There is **no telemetry**: the app adds no analytics, tracking or crash reporting and has no server. The one connection the app makes by itself is the update check described below. Chrome and Snapchat still talk to their own services as they normally do.
+
+## Update checks
+
+The app contains the Sparkle updater. With automatic checks on (the default; turn them off in Settings ▸ Updates) it periodically requests `appcast.xml` from this project's GitHub Releases. That is an ordinary web request to GitHub, so GitHub and your network can see your IP address and standard request headers, which include the app and Sparkle versions. The app does not send a system profile (`SUSendProfileInfo` is off) and sends no names, settings or Snapchat activity. It never installs an update without asking. An update archive is accepted only if its EdDSA signature matches the public key in the app. The exact headers were not captured in testing, so they are described from Sparkle's documented behaviour. Installing an update replaces the app only; the monitoring runtime and your data are untouched.
 
 ## What is read and transmitted
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Sparkle updates:** The app can now update itself. It adds a "Check for Updates…" menu item and a Settings ▸ Updates card (automatic checks on by default; the app always asks before installing). Updates come from an `appcast.xml` attached to each GitHub Release, verified with an EdDSA signature (public key in `Info.plist`). `app/build-app.sh` embeds `Sparkle.framework` and signs its nested code inside-out. New `app/make-appcast.sh` and release workflow steps build and attach the signed `Snapchat-Notify-<version>.zip` and `appcast.xml` when the `SPARKLE_ED_PRIVATE_KEY` secret exists, and skip them clearly otherwise. Version 1.0.0 has no updater, so the first release with it must be a new version (1.1.0, build number 2 or higher). Helper unchanged; no runtime update needed.
+
 ## 1.0.0
 
 - **Version 1.0.0:** The app version is now `1.0.0` (was `1.0`) so the release tag `v1.0.0` matches `app/Info.plist`, which the release workflow requires. This is the first tagged release. The DMG is now named `Snapchat-Notify-1.0.0.dmg`.

@@ -39,6 +39,11 @@ RES="$APP/Contents/Resources/runtime"
 mkdir -p "$APP/Contents/MacOS" "$RES/helper"
 for old in "$RES"/helper/*.js; do [ ! -f "$old" ] || rm -f "$old"; done
 cp "$BIN/SnapchatNotify" "$APP/Contents/MacOS/SnapchatNotify"
+# Sparkle (updates). SwiftPM leaves a universal Sparkle.framework next to the executable; the executable finds it
+# through the @executable_path/../Frameworks rpath set in Package.swift.
+rm -rf "$APP/Contents/Frameworks"
+mkdir -p "$APP/Contents/Frameworks"
+ditto "$BIN/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
 cp "$ROOT/Info.plist" "$APP/Contents/Info.plist"
 rm -rf "$APP/Contents/Resources/AppIcon.icon"
 ditto "$ROOT/AppIcon.icon" "$APP/Contents/Resources/AppIcon.icon"
@@ -70,6 +75,21 @@ else
     codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp \
         --entitlements "$ROOT/node.entitlements" "$RES/node"
 fi
+# Sign Sparkle's nested code inside-out, then the framework, then (below) the app. No --deep when signing.
+SPARKLE_B="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+[ -d "$SPARKLE_B" ] || { echo "Unexpected Sparkle.framework layout." >&2; exit 1; }
+sign_sparkle() {
+    if [ "$SIGN_IDENTITY" = "-" ]; then
+        codesign --force --sign - "$@"
+    else
+        codesign --force --sign "$SIGN_IDENTITY" --options runtime --timestamp "$@"
+    fi
+}
+sign_sparkle --preserve-metadata=entitlements "$SPARKLE_B/XPCServices/Installer.xpc"
+sign_sparkle --preserve-metadata=entitlements "$SPARKLE_B/XPCServices/Downloader.xpc"
+sign_sparkle "$SPARKLE_B/Autoupdate"
+sign_sparkle --preserve-metadata=entitlements "$SPARKLE_B/Updater.app"
+sign_sparkle "$APP/Contents/Frameworks/Sparkle.framework"
 "$RES/node" -e '
 const fs = require("node:fs"), path = require("node:path"), crypto = require("node:crypto");
 const dir = process.argv[1];
