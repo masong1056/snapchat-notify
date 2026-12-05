@@ -1,0 +1,21 @@
+[
+  {"name":"defaults","config":{"targetUuid":"11111111-1111-4111-8111-111111111111"},"valid":true},
+  {"name":"safe actions","config":{"targetUuid":"11111111-1111-4111-8111-111111111111","confirmedTargetUuid":"11111111-1111-4111-8111-111111111111","trigger":{"enabled":true,"shortcut":"Example","eventTypes":["chat","snap"],"cooldownSeconds":15,"timeoutSeconds":20}},"valid":true},
+  {"name":"shortcut input fields","config":{"targetUuid":"11111111-1111-4111-8111-111111111111","trigger":{"shortcutInputFields":["sender","activity","time"]}},"valid":true},
+  {"name":"multiple targets","config":{"targets":[{"uuid":"11111111-1111-4111-8111-111111111111","displayName":"Avery","confirmed":true,"enabled":true},{"uuid":"22222222-2222-4222-8222-222222222222","displayName":"Blair","confirmed":false,"enabled":false}],"trigger":{"enabled":true,"shortcut":"Example"}},"valid":true},
+  {"name":"no targets","config":{"targets":[],"trigger":{"enabled":true,"shortcut":"Example"}},"valid":true},
+  {"name":"duplicate targets","config":{"targets":[{"uuid":"abcdefab-1111-4111-8111-111111111111"},{"uuid":"ABCDEFAB-1111-4111-8111-111111111111"}]},"valid":false},
+  {"name":"mixed target schemas","config":{"targetUuid":"11111111-1111-4111-8111-111111111111","targets":[]},"valid":false},
+  {"name":"unknown target field","config":{"targets":[{"uuid":"11111111-1111-4111-8111-111111111111","extra":true}]},"valid":false},
+  {"name":"invalid target flag","config":{"targets":[{"uuid":"11111111-1111-4111-8111-111111111111","enabled":"yes"}]},"valid":false},
+  {"name":"unknown shortcut input field","config":{"targetUuid":"11111111-1111-4111-8111-111111111111","trigger":{"shortcutInputFields":["body"]}},"valid":false},
+  {"name":"duplicate shortcut input field","config":{"targetUuid":"11111111-1111-4111-8111-111111111111","trigger":{"shortcutInputFields":["sender","sender"]}},"valid":false},
+  {"name":"invalid shortcut input type","config":{"targetUuid":"11111111-1111-4111-8111-111111111111","trigger":{"shortcutInputFields":"sender"}},"valid":false},
+  {"name":"unconfirmed target","config":{"targetUuid":"11111111-1111-4111-8111-111111111111","trigger":{"enabled":true,"shortcut":"Example"}},"valid":false},
+  {"name":"relative script","config":{"targetUuid":"11111111-1111-4111-8111-111111111111","trigger":{"script":"relative.sh"}},"valid":false},
+  {"name":"bad gap","config":{"targetUuid":"11111111-1111-4111-8111-111111111111","monitor":{"gapSeconds":0}},"valid":false},
+  {"name":"bad event","config":{"targetUuid":"11111111-1111-4111-8111-111111111111","trigger":{"eventTypes":["not-an-event"]}},"valid":false},
+  {"name":"duplicate event","config":{"targetUuid":"11111111-1111-4111-8111-111111111111","trigger":{"eventTypes":["chat","chat"]}},"valid":false},
+  {"name":"bad boolean","config":{"targetUuid":"11111111-1111-4111-8111-111111111111","monitor":{"alerts":{"enabled":"yes"}}},"valid":false},
+  {"name":"unknown key","config":{"targetUuid":"11111111-1111-4111-8111-111111111111","unknown":"preserve-but-reject"},"valid":false}
+]

@@ -1,0 +1,30 @@
+{
+  "targetUuid": "",
+  "targetName": "",
+  "confirmedTargetUuid": "",
+  "history": {
+    "targetOnly": true,
+    "eventTypes": ["chat", "snap", "calling", "missed_call", "typing", "unrecognized"],
+    "retentionDays": 30,
+    "jsonlAll": true
+  },
+  "trigger": {
+    "enabled": false,
+    "dryRun": true,
+    "eventTypes": ["chat", "snap", "calling", "missed_call"],
+    "cooldownSeconds": 30,
+    "timeoutSeconds": 30,
+    "shortcut": "",
+    "shortcutInputFields": [],
+    "script": ""
+  },
+  "monitor": {
+    "gapSeconds": 120,
+    "alerts": {
+      "enabled": false,
+      "dryRun": true,
+      "cooldownSeconds": 300,
+      "timeoutSeconds": 10
+    }
+  }
+}
