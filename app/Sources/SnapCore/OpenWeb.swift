@@ -68,46 +68,13 @@ public struct LoopbackBrowser: BrowserSession {
         guard pids.count == 1, let pid = pids.first else {
             throw ControlError.unavailable("Cannot uniquely identify the Chrome debugging listener.")
         }
-        var executable = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-        guard proc_pidpath(pid, &executable, UInt32(executable.count)) > 0,
-              String(cString: executable) == "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" else {
-            throw ControlError.unavailable("The debugging listener is not the expected Chrome executable.")
-        }
-        let args = try processArguments(pid)
         let profile = try client.chromeProfilePath()
-        guard args.contains("--remote-debugging-port=9222"),
-              args.contains("--user-data-dir=\(profile)") else {
-            throw ControlError.unavailable("The debugging listener is not the expected dedicated Chrome profile.")
+        switch try ChromeListenerIdentity.inspect(pid: pid, profile: profile) {
+        case .verified: return
+        case .updatedWhileRunning: throw ControlError.unavailable(ChromeListenerIdentity.updatedWhileRunningMessage)
+        case .wrongProfile: throw ControlError.unavailable("The debugging listener is not the expected dedicated Chrome profile.")
+        case .wrongExecutable: throw ControlError.unavailable("The debugging listener is not the expected Chrome executable.")
         }
-    }
-
-    private func processArguments(_ pid: Int32) throws -> [String] {
-        var mib: [Int32] = [CTL_KERN, KERN_PROCARGS2, pid]
-        var size = 0
-        guard sysctl(&mib, UInt32(mib.count), nil, &size, nil, 0) == 0, size > 4, size < 1_048_576 else {
-            throw ControlError.unavailable("Cannot verify Chrome process arguments.")
-        }
-        var buffer = [UInt8](repeating: 0, count: size)
-        guard sysctl(&mib, UInt32(mib.count), &buffer, &size, nil, 0) == 0 else {
-            throw ControlError.unavailable("Cannot verify Chrome process arguments.")
-        }
-        let argc = buffer.withUnsafeBytes { $0.loadUnaligned(as: Int32.self) }
-        guard argc > 0 && argc < 10000 else { throw ControlError.unavailable("Invalid Chrome process arguments.") }
-        var cursor = MemoryLayout<Int32>.size
-        while cursor < size && buffer[cursor] != 0 { cursor += 1 }
-        while cursor < size && buffer[cursor] == 0 { cursor += 1 }
-        var args: [String] = []
-        while cursor < size && args.count < Int(argc) {
-            let start = cursor
-            while cursor < size && buffer[cursor] != 0 { cursor += 1 }
-            guard cursor < size, let arg = String(bytes: buffer[start..<cursor], encoding: .utf8) else {
-                throw ControlError.unavailable("Invalid Chrome process arguments.")
-            }
-            args.append(arg)
-            cursor += 1
-        }
-        guard args.count == Int(argc) else { throw ControlError.unavailable("Incomplete Chrome process arguments.") }
-        return args
     }
 
     private func request(path: String, method: String) async throws -> Data {

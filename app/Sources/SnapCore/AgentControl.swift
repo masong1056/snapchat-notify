@@ -21,6 +21,7 @@ public enum ControlError: LocalizedError {
             case "Loaded agent does not match the owned agent file; refusing to control it.": return "loaded_path_mismatch"
             case "Watcher agent arguments do not match this checkout; cannot verify Node.": return "node_arguments_mismatch"
             case "The Node executable recorded by the watcher agent is unavailable or not executable.": return "node_unavailable"
+            case ChromeListenerIdentity.updatedWhileRunningMessage: return "chrome_updated_while_running"
             default: return "agent_unavailable"
             }
         case .failed: return "command_failed"

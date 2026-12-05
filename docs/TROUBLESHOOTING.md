@@ -43,6 +43,10 @@ Make sure finding is still on (the indicator and expiry are shown) and have them
 
 Read the displayed message. The app refuses stale or unverifiable configuration, and a settings file changed elsewhere, rather than overwrite it; reload and try again. Apply restarts the watcher and can miss activity. After a failed apply it attempts to roll back. If it reports that the backend does not understand the settings, an older installed runtime needs a [runtime update](USER-GUIDE.md#7-updating) (Advanced ▸ Diagnostics). You can copy the sanitized **Settings** diagnostic.
 
+## "Chrome was updated on disk while it was running"
+
+Chrome updates itself in the background. The copy still running then no longer matches the installed Chrome, so the app cannot confirm its identity and refuses to act on it (for example Open Snapchat Web). Choose **Restart** in Settings, which restarts the private Chrome, then try again. A **runtime update** is not blocked by this: it restarts Chrome itself and then checks the new Chrome strictly, as before. The identity check is not relaxed anywhere else, and anything that is not Chrome with the private profile is still refused. How a self-updated Chrome appears to macOS has not been confirmed on real hardware, so a different "not the expected Chrome executable" message means something else is on the debugging port.
+
 ## My Shortcut did not run
 
 The app cannot verify that a Shortcut will run and has no test button. Check **Automatic actions** is on (it is on once a Shortcut is chosen), that the right Shortcut is chosen, that the person's activity type is enabled, and that the Shortcut works when run from the Shortcuts app. A Shortcut that needs approval or interaction may not complete unattended. Cooldown suppresses repeats per person and activity type. A notification matching more than one watched person is ambiguous and runs nothing.

@@ -60,7 +60,12 @@ public struct LiveMigrationChecks {
             try LoopbackBrowser(client: client).checkDedicatedProfile()
         })
     }
+    /// `tolerateUpdatedChrome` is only for the runtime update, which stops this Chrome, starts it again and then
+    /// verifies the new process strictly. Every other caller keeps the exact-executable requirement.
     public func captureProcesses(_ source: URL, _ destination: URL) throws -> [Int32] {
+        try captureProcesses(source, destination, tolerateUpdatedChrome: false)
+    }
+    func captureProcesses(_ source: URL, _ destination: URL, tolerateUpdatedChrome: Bool) throws -> [Int32] {
         var pids = [WatcherSnapshot(checkout: source).pid, WatcherSnapshot(checkout: destination).pid]
             .compactMap { $0 }.filter { $0 > 0 && StateReader.processLiveness($0) == .available }
         let (status, output) = try runner.capture("/usr/sbin/lsof", ["-nP", "-t", "-iTCP@127.0.0.1:9222", "-sTCP:LISTEN"], timeout: 5)
@@ -69,10 +74,17 @@ public struct LiveMigrationChecks {
             guard values.count == 1, let pid = values.first else {
                 throw MigrationError.refused("Cannot uniquely identify the Chrome listener before stopping.")
             }
-            var executable = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
-            guard proc_pidpath(pid, &executable, UInt32(executable.count)) > 0,
-                  String(cString: executable) == "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" else {
-                throw MigrationError.refused("The debug port is not owned by the expected Chrome executable.")
+            if tolerateUpdatedChrome {
+                let profile = try LaunchctlClient(checkout: destination, home: home, runner: runner).chromeProfilePath()
+                guard [.verified, .updatedWhileRunning].contains(try ChromeListenerIdentity.inspect(pid: pid, profile: profile)) else {
+                    throw MigrationError.refused("The debug port is not owned by the expected Chrome executable.")
+                }
+            } else {
+                var executable = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+                guard proc_pidpath(pid, &executable, UInt32(executable.count)) > 0,
+                      String(cString: executable) == ChromeListenerIdentity.executable else {
+                    throw MigrationError.refused("The debug port is not owned by the expected Chrome executable.")
+                }
             }
             pids.append(pid)
         } else if status != 1 {
@@ -110,7 +122,9 @@ public struct LiveMigrationChecks {
                          verifyStarted: verifyStarted, validateConfig: validate, requireHealthy: requireHealthy)
     }
     public func runtimeUpdateService() -> RuntimeUpdateService {
-        RuntimeUpdateService(home: home, runner: runner, captureProcesses: captureProcesses, verifyStopped: verifyStopped,
+        RuntimeUpdateService(home: home, runner: runner,
+                             captureProcesses: { try captureProcesses($0, $1, tolerateUpdatedChrome: true) },
+                             verifyStopped: verifyStopped,
                              verifyStarted: verifyStarted, validateConfig: validate, requireHealthy: requireHealthy)
     }
     public func profileSwitchService() -> ProfileSwitchService {
