@@ -6,7 +6,7 @@ const path = require("node:path");
 const vm = require("node:vm");
 const core = require("../extension/core.js");
 
-const uuid = "08a90cb8-21a9-5c6a-ac01-951f7277f002";
+const uuid = "55555555-5555-4555-8555-555555555555";
 const firstTime = "2026-01-01T10:00:00.000Z";
 const nextTime = "2026-01-01T10:01:00.000Z";
 const directory = path.join(__dirname, "../extension");

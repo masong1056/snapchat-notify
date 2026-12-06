@@ -12,7 +12,7 @@ const { History } = require("../history");
 const { CdpWatcher, appPage } = require("../cdp");
 const { Pipeline } = require("../pipeline");
 
-const uuid = "08a90cb8-21a9-5c6a-ac01-951f7277f002";
+const uuid = "55555555-5555-4555-8555-555555555555";
 function fixture(t, options = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "snap-monitor-test-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

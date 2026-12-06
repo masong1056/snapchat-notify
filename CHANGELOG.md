@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Test data:** Replaced a test UUID that looked like a real ID with an obviously fake one (`55555555-…`) across the Swift and Node tests. Tests only; the app and helper are unchanged. Older commits still contain the old value (history is not rewritten).
+
 - **Chrome updated while running:** When Chrome updates itself on disk while the private Chrome is still running, the app now says so ("Restart Chrome, then try again") instead of the generic "not the expected Chrome executable" error. The runtime update's first health check tolerates that one case because the update restarts Chrome and verifies the new process strictly afterwards; every other check is unchanged and an executable that is not Chrome, or has another profile, is still refused. Swift app only: the helper is unchanged, so no runtime update is needed.
 
 - **DMG plate check:** `app/make-dmg.sh` now also runs the new `app/dmg/check-background.swift`, which samples the 1x and 2x images and fails the build if the white plates behind the icons, the yellow arrow or the backdrop are missing. It also confirms the background inside the finished image is byte-identical to the one built. The app and helper are unchanged.

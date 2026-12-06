@@ -8,7 +8,7 @@ final class StateTests: XCTestCase {
     private func fixture() throws -> URL {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("snap-state-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root.appendingPathComponent("helper/data"), withIntermediateDirectories: true)
-        try Data(#"{"targetUuid":"08a90cb8-21a9-5c6a-ac01-951f7277f002"}"#.utf8)
+        try Data(#"{"targetUuid":"55555555-5555-4555-8555-555555555555"}"#.utf8)
             .write(to: root.appendingPathComponent("helper/config.json"))
         try Data(#"{"pid":1234,"token":"not displayed"}"#.utf8).write(to: root.appendingPathComponent("helper/data/watch.lock"))
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
@@ -46,7 +46,7 @@ final class StateTests: XCTestCase {
         XCTAssertEqual(status.recovery.label, "Agents loaded")
         XCTAssertEqual(status.targetConfigured, true)
         XCTAssertNil(status.gapDuration)
-        XCTAssertFalse(String(describing: status).contains("08a90cb8"))
+        XCTAssertFalse(String(describing: status).contains("55555555"))
     }
 
     func testGapDownAndRecovery() throws {
