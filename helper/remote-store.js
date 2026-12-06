@@ -108,6 +108,7 @@ class RemoteStore {
   disable() {
     this.ensure();
     this.saveState({ ...this.state(), enabled: false });
+    this.clearPairing();
   }
 
   setLabel(id, label) {
