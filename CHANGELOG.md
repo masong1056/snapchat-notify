@@ -6,6 +6,8 @@
 
 - **Remote gateway (preview, server side only, off by default):** New helper files (`helper/remote-*.js`) add an optional gateway that, once you turn it on, tells your own paired devices on your Tailscale network when a confirmed person has chat, snap, call or missed-call activity. It listens only on the Tailscale address (never Funnel), uses HTTPS with a pinned self-signed certificate, per-device Ed25519 keys, a one-time pairing code plus your approval, and Forget Device. It never sends the Snapchat name, the person's id, message text or any command. Detection, history and Shortcuts are unchanged and a Remote failure cannot affect them. There is no client app or Remote screen yet. **Needs a runtime update** to reach an existing install; the Swift app is unchanged. See [`docs/REMOTE.md`](docs/REMOTE.md).
 
+- **Remote client core (preview, Go, not released):** New `remote-client/` folder: a cross-platform, standard-library-only Go engine that pairs with the Remote gateway (pinned certificate, device key, pairing code plus owner approval), listens over a signed event stream with reconnect and backoff, and runs only commands you configured locally (timeouts, cooldown, limits, no server-sent command text). Includes a small CLI and a live test against the real Node gateway on loopback. Also adds `remote-client/spikes/` proving Apple's TLS stack accepts the gateway's hand-built certificate when pinned. No Swift app, helper or release change; no runtime update needed. See [`remote-client/README.md`](remote-client/README.md).
+
 - **Docs:** `docs/RELEASING.md` now warns never to delete `appcast.xml` or the update zip from a published release, and explains how to restore them. Docs only; no app change.
 
 ## 1.1.0
