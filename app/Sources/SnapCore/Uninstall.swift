@@ -189,9 +189,9 @@ public struct ManagedUninstall {
             if (try? journal(support)) == nil { _ = unlinkat(support, lockName, 0) }
         }
         let client = LaunchctlClient(checkout: root, home: home, runner: runner)
-        var state = try journal(support)
+        let existing = try journal(support)
         let openedRoot = openat(support, rootName, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        if openedRoot < 0 && (errno != ENOENT || state?.phase != "data") {
+        if openedRoot < 0 && (errno != ENOENT || existing?.phase != "data") {
             throw ControlError.unavailable("The managed data folder is missing or unsafe.")
         }
         defer { if openedRoot >= 0 { close(openedRoot) } }
@@ -207,7 +207,7 @@ public struct ManagedUninstall {
         }
         defer { if rootLock >= 0 { close(rootLock) } }
         var rootIdentity: (Int64, UInt64)?
-        if state?.phase != "data" {
+        if existing?.phase != "data" {
             let rootFD = try directory(support, rootName)
             do {
                 var metadata = stat()
@@ -219,8 +219,9 @@ public struct ManagedUninstall {
                       metadata.st_dev == parent.st_dev else {
                     throw ControlError.unavailable("The managed data folder's ownership cannot be verified.")
                 }
-                rootIdentity = (Int64(metadata.st_dev), UInt64(metadata.st_ino))
-                if let state, rootIdentity?.0 != state.device || rootIdentity?.1 != state.inode {
+                let identity = (Int64(metadata.st_dev), UInt64(metadata.st_ino))
+                rootIdentity = identity
+                if let existing, identity.0 != existing.device || identity.1 != existing.inode {
                     throw ControlError.unavailable("The managed data folder changed; removal cannot continue.")
                 }
                 let helper = try directory(rootFD, "helper")
@@ -236,7 +237,10 @@ public struct ManagedUninstall {
                 throw error
             }
         }
-        if state == nil {
+        let state: Journal
+        if let existing {
+            state = existing
+        } else {
             let checks = LiveMigrationChecks(home: home, runner: runner)
             guard try checks.service().journal()?.state != "pending",
                   try checks.runtimeUpdateService().journal()?.state != "pending",
@@ -253,12 +257,11 @@ public struct ManagedUninstall {
                 _ = try client.loaded(agent)
                 hashes[agent.rawValue] = digest(data)
             }
-            guard let rootIdentity else { throw ControlError.failed("App data identity is unavailable.") }
-            let value = Journal(version: 1, phase: "agents", hashes: hashes, device: rootIdentity.0, inode: rootIdentity.1)
+            guard let ownedIdentity = rootIdentity else { throw ControlError.failed("App data identity is unavailable.") }
+            let value = Journal(version: 1, phase: "agents", hashes: hashes, device: ownedIdentity.0, inode: ownedIdentity.1)
             try writeJournal(value, support: support, replacing: false)
             state = value
         }
-        guard let state else { throw ControlError.failed("Removal state is unavailable.") }
         let processes = try captureProcesses(root, root)
         if state.phase == "agents" {
             for agent in [Agent.watcher, .chrome] {
