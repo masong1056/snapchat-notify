@@ -26,7 +26,7 @@ function tailnetAddress(interfaces = os.networkInterfaces()) {
 }
 
 class Gateway {
-  constructor({ store, log = () => {}, now = () => Date.now(), runtime = "dev", health = () => null, targets = () => [],
+  constructor({ store, log = () => {}, now = () => Date.now(), runtime = "dev", health = () => null, targets = () => [], nicknames = () => new Map(),
     getAddress = () => tailnetAddress(), socketFile } = {}) {
     this.store = store instanceof RemoteStore ? store : new RemoteStore(store);
     this.log = log;
@@ -34,6 +34,7 @@ class Gateway {
     this.runtime = runtime;
     this.health = health;
     this.targets = targets;
+    this.nicknames = nicknames;
     this.getAddress = getAddress;
     this.socketFile = socketFile;
     this.streams = new Map();
@@ -145,7 +146,9 @@ class Gateway {
     this.recent = [...this.recent, message.id].slice(-200);
     const event = { v: P.PROTOCOL_MAX, type: "event", id: message.id, event: message.event, observed_at: observed.toISOString(),
       sent_at: new Date(this.now()).toISOString(), target: message.target };
-    if (state.labels[message.target]) event.target_name = state.labels[message.target];
+    let nickname;
+    try { nickname = this.nicknames().get(message.target); } catch { /* no label is better than no event */ }
+    if (nickname) event.target_name = nickname;
     const frame = `event: event\ndata: ${JSON.stringify(event)}\n\n`;
     const now = this.now();
     for (const [id, entry] of this.streams) {
@@ -354,10 +357,12 @@ class Gateway {
 
   summary(reply, version) {
     const state = this.store.stateOrOff();
+    let nicknames = new Map();
+    try { nicknames = this.nicknames(); } catch { /* labels are optional */ }
     reply(200, { v: version, product: P.PRODUCT, runtime: this.runtime,
       protocol: { min: P.PROTOCOL_MIN, max: P.PROTOCOL_MAX, negotiated: version },
       watcher: this.health() ?? { state: "unknown" },
-      targets: this.targets().map((target) => ({ id: target.id, enabled: target.enabled, ...(state.labels[target.id] ? { label: state.labels[target.id] } : {}) })),
+      targets: this.targets().map((target) => ({ id: target.id, enabled: target.enabled, ...(nicknames.get(target.id) ? { label: nicknames.get(target.id) } : {}) })),
       forwarded: state.eventTypes });
   }
 

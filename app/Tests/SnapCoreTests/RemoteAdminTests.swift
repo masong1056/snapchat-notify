@@ -11,7 +11,7 @@ final class RemoteAdminTests: XCTestCase {
             "pending": [["id": "0a1b2c3d", "nickname": "Desk", "hostname": "desk-pc", "os": "windows", "client_version": "1.2.0"]],
             "devices": [["id": "11223344", "nickname": "Laptop", "hostname": "lap", "os": "linux", "client_version": "1.2.0",
                          "last_seen": "2030-01-01T00:00:00.000Z"]],
-            "targets": [["id": String(repeating: "a", count: 32), "enabled": true, "label": "Lights", "local_name": "Lights"]],
+            "targets": [["id": String(repeating: "a", count: 32), "enabled": true, "nickname": "Lights", "local_name": "Lights"]],
         ]
         for (key, value) in overrides { root[key] = value }
         return try! JSONSerialization.data(withJSONObject: root)
@@ -24,7 +24,7 @@ final class RemoteAdminTests: XCTestCase {
         XCTAssertEqual(snapshot.pending.map(\.id), ["0a1b2c3d"])
         XCTAssertEqual(snapshot.devices.first?.nickname, "Laptop")
         XCTAssertNotNil(snapshot.devices.first?.lastSeen)
-        XCTAssertEqual(snapshot.targets.first?.label, "Lights")
+        XCTAssertEqual(snapshot.targets.first?.nickname, "Lights")
         XCTAssertEqual(RemotePresentation.endpoint(snapshot), "100.64.0.1:47631")
     }
 
@@ -107,18 +107,11 @@ final class RemoteAdminTests: XCTestCase {
         XCTAssertEqual(calls.all, [["approve", "0a1b2c3d"], ["deny", "0a1b2c3d"], ["forget", "0a1b2c3d"]])
     }
 
-    func testLabelsAreValidatedTrimmedAndCanBeCleared() throws {
-        let calls = Calls()
-        let client = RemoteAdminClient { calls.add($0); return Data() }
-        let target = String(repeating: "b", count: 32)
-        XCTAssertThrowsError(try client.setLabel(target: "nope", label: "x"))
-        XCTAssertThrowsError(try client.setLabel(target: target, label: String(repeating: "x", count: 65)))
-        XCTAssertThrowsError(try client.setLabel(target: target, label: "a\nb"))
-        XCTAssertTrue(calls.all.isEmpty)
-        try client.setLabel(target: target, label: "  Porch light ")
-        try client.setLabel(target: target, label: "   ")
-        try client.setLabel(target: target, label: nil)
-        XCTAssertEqual(calls.all, [["label", target, "Porch light"], ["label", target], ["label", target]])
+    func testATargetWithoutANicknameOrFromAnOlderHelperParsesAsNoNickname() throws {
+        let bare: [String: Any] = ["id": String(repeating: "a", count: 32), "enabled": true, "local_name": "Lights"]
+        let snapshot = try RemoteSnapshotParser.parse(json(["targets": [bare]]))
+        XCTAssertNil(snapshot.targets.first?.nickname)
+        XCTAssertEqual(snapshot.targets.first?.localName, "Lights")
     }
 
     func testOnlyKnownHelperMessagesAreRecognised() {
