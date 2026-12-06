@@ -142,6 +142,15 @@ jobs:
             echo "signed=true" >> "$GITHUB_OUTPUT"
           fi
 
+      # The macOS runner image does not ship Go, which the Remote app's core is built with. The version comes from
+      # remote-client/go.mod, so the release uses the same Go line the code is developed and tested against.
+      - name: Install Go for the Remote app
+        if: steps.remote.outputs.enabled == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: remote-client/go.mod
+          cache: false
+
       - name: Build and verify the Remote DMG
         if: steps.remote.outputs.enabled == 'true'
         env:
