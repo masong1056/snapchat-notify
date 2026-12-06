@@ -916,6 +916,36 @@ final class MigrationTests: XCTestCase {
         XCTAssertNoThrow(try LaunchctlClient(checkout: migration.destination, home: f.home, runner: f.runner).verifyExecution())
         XCTAssertThrowsError(try update.preview(bundled: next))
     }
+    func testRuntimeUpdateToleratesChromeUpdatedWhileRunningOnlyAtTheEarlyGate() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        var calls = 0
+        let update = updater(f, healthy: { _ in
+            calls += 1
+            if calls == 1 { throw ControlError.unavailable(ChromeListenerIdentity.updatedWhileRunningMessage) }
+        })
+        try update.update(bundled: next, approved: update.preview(bundled: next))
+        XCTAssertEqual(try update.journal()?.state, "complete")
+        XCTAssertEqual(calls, 2)
+    }
+    func testRuntimeUpdateStillRefusesOtherUnhealthyStatesAndStaleChromeAfterRestart() throws {
+        let f = try fixture()
+        let migration = service(f)
+        try migration.migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let refused = updater(f, healthy: { _ in throw ControlError.unavailable("The debugging listener is not the expected Chrome executable.") })
+        XCTAssertThrowsError(try refused.update(bundled: next, approved: refused.preview(bundled: next)))
+        XCTAssertNil(try refused.journal())
+        var calls = 0
+        let stillStale = updater(f, healthy: { _ in
+            calls += 1
+            if calls <= 2 { throw ControlError.unavailable(ChromeListenerIdentity.updatedWhileRunningMessage) }
+        })
+        XCTAssertThrowsError(try stillStale.update(bundled: next, approved: stillStale.preview(bundled: next)))
+        XCTAssertEqual(try stillStale.journal()?.state, "rolled_back")
+    }
     func testRuntimeUpdateRestoresRuntimeAndHistoryOnSchemaChange() throws {
         let f = try fixture()
         let migration = service(f)
