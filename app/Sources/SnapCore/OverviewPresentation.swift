@@ -111,10 +111,18 @@ public struct OverviewPresentation {
                 savedAutomation = "Last loaded settings: automatic actions are off"
             } else if settings.triggerDryRun {
                 savedAutomation = "Last loaded settings: test mode is on; actions won’t run"
-            } else if !settings.shortcut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                savedAutomation = "Last loaded settings: Shortcut is enabled"
-            } else if !settings.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                savedAutomation = "Last loaded settings: a script is enabled, not a Shortcut"
+            } else if case let active = settings.actions.filter(\.enabled), !active.isEmpty {
+                let shortcuts = active.filter { $0.kind == .shortcut }.count
+                let scripts = active.count - shortcuts
+                if scripts == 0 {
+                    savedAutomation = shortcuts == 1 ? "Last loaded settings: Shortcut is enabled" :
+                        "Last loaded settings: \(shortcuts) Shortcuts are enabled"
+                } else if shortcuts == 0 {
+                    savedAutomation = scripts == 1 ? "Last loaded settings: a script is enabled, not a Shortcut" :
+                        "Last loaded settings: \(scripts) scripts are enabled"
+                } else {
+                    savedAutomation = "Last loaded settings: \(active.count) actions are enabled (\(shortcuts) Shortcut, \(scripts) script)"
+                }
             } else {
                 savedAutomation = "Last loaded settings: action needs attention"
             }

@@ -283,7 +283,7 @@ async function main(args) {
         "target uuid", "target displayName", "target confirmed", "target enabled", "targetUuid", "targetName", "confirmedTargetUuid",
         "history.targetOnly", "history.eventTypes", "history.retentionDays", "history.jsonlAll",
         "trigger.enabled", "trigger.dryRun", "trigger.eventTypes", "trigger.cooldownSeconds", "trigger.timeoutSeconds",
-        "trigger.shortcut", "trigger.script", "trigger.shortcutInputFields", "monitor.gapSeconds", "monitor.alerts.enabled", "monitor.alerts.dryRun",
+        "trigger.shortcut", "trigger.script", "trigger.shortcutInputFields", "trigger.actions", "monitor.gapSeconds", "monitor.alerts.enabled", "monitor.alerts.dryRun",
         "monitor.alerts.cooldownSeconds", "monitor.alerts.timeoutSeconds"];
       const allowed = new Set(labels.flatMap((label) => [`Invalid ${label}.`, `${label} must be a boolean.`]));
       for (const message of ["Cannot parse helper/config.json; expected JSON.",

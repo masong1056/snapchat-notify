@@ -171,7 +171,7 @@ struct SettingsView: View {
                             Text("Changes to watched people are not applied yet.").foregroundStyle(.orange)
                             Button("Discard people changes") { draft!.targets = document.initial.targets }
                         }
-                        Text("Find people in People. Up to 10 can be selected. All use the same automatic actions.")
+                        Text("Find people in People. Up to 10 can be selected. Actions can run for everyone or for one person.")
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: max(0, geometry.size.width - 180), alignment: .leading)
@@ -191,10 +191,9 @@ struct SettingsView: View {
                         } catch { reviewMessage = nil; self.error = error.localizedDescription }
                     }.buttonStyle(VioletButtonStyle(primary: true))
                     .disabled((shortcutAmbiguous || shortcutLoading) &&
-                        (draft!.shortcut != document.initial.shortcut ||
+                        (draft!.actions != document.initial.actions ||
                          draft!.triggerEnabled != document.initial.triggerEnabled ||
-                         draft!.triggerDryRun != document.initial.triggerDryRun ||
-                         draft!.script != document.initial.script))
+                         draft!.triggerDryRun != document.initial.triggerDryRun))
                 }.disabled(model.busy || model.contactsLoading || model.migrationBlocked)
             } else {
                 if error == nil {
@@ -306,32 +305,9 @@ struct SettingsFields: View {
     let mode: InterfaceMode
     let contentWidth: CGFloat
     private let choices = [("chat", "Chat"), ("snap", "Snap"), ("calling", "Calling"), ("missed_call", "Missed call")]
-    private let shortcutFields = [("sender", "Sender name"), ("activity", "Type of activity"), ("time", "Time")]
     var body: some View {
-        Section("Your Shortcut") {
-            Text("Your Shortcut runs when matching activity is detected from someone you watch. Choose a Shortcut to turn this on.")
-                .foregroundStyle(.secondary)
-            ShortcutPicker(name: Binding(get: { draft.shortcut }, set: { ShortcutAction.select($0, in: &draft) }),
-                           ambiguous: $shortcutAmbiguous, loading: $shortcutLoading)
-            if !original.script.isEmpty {
-                Text("An older setup has a script. It stays as configured unless you choose a Shortcut; choosing one replaces the script.")
-                    .foregroundStyle(.orange)
-                if let warning = ScriptSafety.warning(for: draft.script) {
-                    Text(warning).foregroundStyle(.orange)
-                }
-            }
-            if !draft.shortcut.isEmpty && (!draft.triggerEnabled || draft.triggerDryRun) {
-                Text("This older setup does not run the Shortcut yet. Turn it on to run it for real.")
-                    .foregroundStyle(.orange)
-                Button("Turn on Shortcut") { ShortcutAction.select(draft.shortcut, in: &draft) }
-            } else {
-                Text(draft.shortcut.isEmpty ? "No Shortcut selected." :
-                     draft.targets.contains(where: { $0.enabled && $0.confirmed }) ?
-                     "Shortcut is on for matching activity." :
-                     "Shortcut is on; it will wait until a person is selected and confirmed.")
-                    .foregroundStyle(.secondary)
-            }
-        }
+        ActionsEditor(draft: $draft, shortcutAmbiguous: $shortcutAmbiguous, shortcutLoading: $shortcutLoading,
+                      mode: mode, contentWidth: contentWidth)
         Section("Activity to watch") {
             ForEach(choices, id: \.0) { type, label in
                 Toggle(label, isOn: Binding(get: { draft.eventTypes.contains(type) }, set: { enabled in
@@ -349,46 +325,6 @@ struct SettingsFields: View {
             if mode == .advanced {
                 TextField("Cooldown (seconds)", text: $draft.triggerCooldown)
                 TextField("Timeout (seconds)", text: $draft.triggerTimeout)
-            }
-        }
-        Section("Shortcut input") {
-            Text("Choose details to send to your Shortcut on this Mac. With nothing selected, no input is sent.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
-            ForEach(shortcutFields, id: \.0) { field, label in
-                Toggle(label, isOn: Binding(get: { draft.shortcutInputFields.contains(field) }, set: { enabled in
-                    if enabled && !draft.shortcutInputFields.contains(field) { draft.shortcutInputFields.append(field) }
-                    if !enabled { draft.shortcutInputFields.removeAll { $0 == field } }
-                }))
-            }
-            Text("The name comes from a notification and may not identify the person. Message text is never included. Your Shortcut controls what it does with these details.")
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
-            if !draft.shortcutInputFields.isEmpty {
-                Text(mode == .simple ?
-                     "If you're updating an existing setup, review its update in Advanced before applying." :
-                     "If monitoring is already installed, use Preview runtime update in Advanced Diagnostics before applying.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
-                Text("Example: " + shortcutFields.filter { draft.shortcutInputFields.contains($0.0) }.map {
-                    switch $0.0 {
-                    case "sender": return "Sender name: Avery"
-                    case "activity": return "Type of activity: Snap"
-                    default: return "Time: 2026-01-01T12:00:00Z"
-                    }
-                }.joined(separator: " · "))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
-                Text(mode == .simple ?
-                     "In Shortcuts, use Get Dictionary from Input, then Get Dictionary Value with sender, activity, or time. The name may be missing." :
-                     "Shortcut Input is JSON text. Use Get Dictionary from Input, then Get Dictionary Value with sender, activity, or time. A missing name is omitted.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
             }
         }
         if mode == .advanced {

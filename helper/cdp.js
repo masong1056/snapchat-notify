@@ -2,6 +2,7 @@
 
 const { allowedTarget, allowedOrigin, debugWebSocket, notificationRecords } = require("./lib");
 const { hookSource } = require("./hook");
+const { effectiveActions } = require("./config");
 
 const pageReadyProbe = `document.readyState === "complete" && location.protocol === "https:" &&
   ["www.snapchat.com", "web.snapchat.com"].includes(location.hostname) && !location.port`;
@@ -284,8 +285,8 @@ class CdpWatcher {
           if (!discovering) {
             const trigger = this.config.trigger;
             const sender = result.record.is_target && result.record.identity_basis === "uuid-candidate" &&
-              trigger?.enabled && !trigger.dryRun && trigger.shortcut &&
-              trigger.shortcutInputFields.includes("sender") && typeof payload.title === "string" ? payload.title.slice(0, 512) : undefined;
+              trigger?.enabled && !trigger.dryRun &&
+              effectiveActions(trigger).some((action) => action.enabled && action.inputFields.includes("sender")) && typeof payload.title === "string" ? payload.title.slice(0, 512) : undefined;
             this.record(result.record, undefined, sender, result.target);
             if (result.raw) this.record(result.raw, true);
           }

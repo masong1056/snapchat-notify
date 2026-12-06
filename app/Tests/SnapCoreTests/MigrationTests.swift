@@ -255,7 +255,7 @@ final class MigrationTests: XCTestCase {
         let fresh = try ConfigDocument(data: Data(contentsOf: setup.root.appendingPathComponent("helper/config.json")))
         XCTAssertFalse(fresh.initial.triggerEnabled)
         XCTAssertFalse(fresh.initial.triggerDryRun)
-        XCTAssertTrue(fresh.initial.shortcut.isEmpty)
+        XCTAssertTrue(fresh.initial.actions.isEmpty)
         let client = LaunchctlClient(checkout: setup.root, home: f.home, runner: f.runner)
         XCTAssertEqual(try client.chromeProfilePath(), setup.root.appendingPathComponent("chrome-profile").path)
         let chrome = try Data(contentsOf: f.home.appendingPathComponent("Library/LaunchAgents/\(Agent.chrome.rawValue).plist"))

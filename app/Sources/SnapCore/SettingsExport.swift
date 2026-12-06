@@ -9,7 +9,9 @@ public enum SettingsExport {
             "automaticActionsEnabled": draft.triggerEnabled,
             "testMode": draft.triggerDryRun,
             "activityTypes": draft.eventTypes.filter { eventTypes.contains($0) },
-            "shortcutInputFields": draft.shortcutInputFields.filter { inputFields.contains($0) },
+            "shortcutInputFields": Array(Set(draft.actions.filter { $0.kind == .shortcut }.flatMap(\.inputFields)).intersection(inputFields)).sorted(),
+            "shortcutActionCount": draft.actions.filter { $0.kind == .shortcut }.count,
+            "scriptActionCount": draft.actions.filter { $0.kind == .script }.count,
             "alertsEnabled": draft.alertsEnabled,
             "alertsTestMode": draft.alertsDryRun
         ]

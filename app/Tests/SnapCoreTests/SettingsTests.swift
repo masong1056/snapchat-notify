@@ -5,19 +5,21 @@ final class SettingsTests: XCTestCase {
     func testRedactedExportExcludesPersonalFieldsAndUnrecognizedValues() throws {
         let (_, store) = try fixture()
         var draft = try store.load().initial
-        draft.shortcut = "private-shortcut"
-        draft.script = "/private/script"
+        draft.actions = [
+            TriggerAction(id: "a1", label: "Private label", kind: .shortcut, shortcut: "private-shortcut", inputFields: ["sender", "private-field"]),
+            TriggerAction(id: "a2", label: "Private label two", kind: .script, script: "/private/script")]
         draft.targets = [WatchedTarget(uuid: "11111111-1111-4111-8111-111111111111", displayName: "Private Person", confirmed: true)]
         draft.eventTypes = ["snap", "private-string"]
-        draft.shortcutInputFields = ["sender", "private-field"]
         let result = try SettingsExport.redacted(draft)
         let text = try XCTUnwrap(String(data: result, encoding: .utf8))
-        for secret in ["Private Person", "11111111", "private-shortcut", "/private/script", "private-string", "private-field"] {
+        for secret in ["Private Person", "11111111", "private-shortcut", "/private/script", "private-string", "private-field", "Private label"] {
             XCTAssertFalse(text.contains(secret))
         }
         let exported = try XCTUnwrap(JSONSerialization.jsonObject(with: result) as? [String: Any])
         XCTAssertEqual(exported["activityTypes"] as? [String], ["snap"])
         XCTAssertEqual(exported["shortcutInputFields"] as? [String], ["sender"])
+        XCTAssertEqual(exported["shortcutActionCount"] as? Int, 1)
+        XCTAssertEqual(exported["scriptActionCount"] as? Int, 1)
     }
 
     func testRealBackendValidatorOnTemporaryCandidates() throws {
@@ -95,26 +97,138 @@ final class SettingsTests: XCTestCase {
         let (_, store) = try fixture()
         try Data(#"{"targetUuid":"11111111-1111-4111-8111-111111111111"}"#.utf8).write(to: store.config)
         let document = try store.load()
-        XCTAssertTrue(document.initial.shortcutInputFields.isEmpty)
+        XCTAssertTrue(document.initial.actions.isEmpty)
         var draft = document.initial
-        draft.shortcutInputFields = ["sender", "activity"]
-        XCTAssertEqual(try document.reviewChanges(draft).map(\.field), ["Shortcut input"])
+        draft.actions = [TriggerAction(id: "a1", label: "Notify", kind: .shortcut, shortcut: "Notify", inputFields: ["sender", "activity"])]
+        XCTAssertEqual(try document.reviewChanges(draft).map(\.field), ["Actions"])
         let output = try XCTUnwrap(JSONSerialization.jsonObject(with: document.encoded(draft)) as? [String: Any])
         let trigger = try XCTUnwrap(output["trigger"] as? [String: Any])
-        XCTAssertEqual(trigger["shortcutInputFields"] as? [String], ["sender", "activity"])
-        XCTAssertEqual(try ConfigDocument(data: document.encoded(draft)).initial.shortcutInputFields, draft.shortcutInputFields)
-        draft.shortcutInputFields = ["body"]
+        let stored = try XCTUnwrap(trigger["actions"] as? [[String: Any]])
+        XCTAssertEqual(stored.first?["inputFields"] as? [String], ["sender", "activity"])
+        XCTAssertEqual(try ConfigDocument(data: document.encoded(draft)).initial.actions, draft.actions)
+        draft.actions[0].inputFields = ["body"]
         XCTAssertThrowsError(try document.reviewChanges(draft))
+        draft.actions[0].inputFields = ["sender", "activity"]
+        draft.actions.append(TriggerAction(id: "a2", label: "Run it", kind: .script, script: "/tmp/run.sh", inputFields: ["time"]))
+        XCTAssertThrowsError(try document.reviewChanges(draft))
+    }
+
+    func testOlderShortcutAndScriptBecomeTwoActionsAndStayUntilActionsChange() throws {
+        let old = #"{"targets":[{"uuid":"11111111-1111-4111-8111-111111111111","confirmed":true}],"trigger":{"enabled":true,"dryRun":false,"shortcut":"Notify","shortcutInputFields":["sender"],"script":"/tmp/run.sh"}}"#
+        let document = try ConfigDocument(data: Data(old.utf8))
+        XCTAssertEqual(document.initial.actions.map(\.id), ["shortcut", "script"])
+        XCTAssertEqual(document.initial.actions.map(\.kind), [.shortcut, .script])
+        XCTAssertEqual(document.initial.actions[0].inputFields, ["sender"])
+        XCTAssertTrue(document.initial.actions.allSatisfy { $0.person.isEmpty && $0.eventTypes == nil && $0.enabled })
+        // An unrelated edit leaves the older fields exactly as they were.
+        var untouched = document.initial
+        untouched.gap = "90"
+        let kept = try XCTUnwrap(JSONSerialization.jsonObject(with: document.encoded(untouched)) as? [String: Any])
+        let keptTrigger = try XCTUnwrap(kept["trigger"] as? [String: Any])
+        XCTAssertEqual(keptTrigger["shortcut"] as? String, "Notify")
+        XCTAssertNil(keptTrigger["actions"])
+        // Changing an action writes the new list and clears the older fields.
+        var edited = document.initial
+        edited.actions[1].timeoutSeconds = 5
+        for index in edited.actions.indices { edited.actions[index].label = edited.actions[index].title }
+        let written = try XCTUnwrap(JSONSerialization.jsonObject(with: document.encoded(edited)) as? [String: Any])
+        let trigger = try XCTUnwrap(written["trigger"] as? [String: Any])
+        XCTAssertNil(trigger["shortcut"]); XCTAssertNil(trigger["script"]); XCTAssertNil(trigger["shortcutInputFields"])
+        let actions = try XCTUnwrap(trigger["actions"] as? [[String: Any]])
+        XCTAssertEqual(actions.count, 2)
+        XCTAssertEqual(actions[1]["timeoutSeconds"] as? Int, 5)
+        XCTAssertEqual(try ConfigDocument(data: document.encoded(edited)).initial.actions, edited.actions)
+    }
+
+    func testActionsAreValidatedLikeTheBackend() throws {
+        let uuid = "11111111-1111-4111-8111-111111111111"
+        let document = try ConfigDocument(data: Data(#"{"targets":[{"uuid":"\#(uuid)","confirmed":true}]}"#.utf8))
+        func rejected(_ change: (inout TriggerAction) -> Void, _ kind: TriggerAction.Kind = .shortcut) {
+            var draft = document.initial
+            var action = kind == .shortcut ? TriggerAction(id: "a1", label: "One", kind: .shortcut, shortcut: "Notify")
+                                           : TriggerAction(id: "a1", label: "One", kind: .script, script: "/tmp/run.sh")
+            change(&action)
+            draft.actions = [action]
+            XCTAssertThrowsError(try document.reviewChanges(draft))
+        }
+        rejected({ $0.shortcut = "" })
+        rejected({ $0.script = "/tmp/x" })
+        rejected({ $0.script = "relative.sh" }, .script)
+        rejected({ $0.shortcut = "Notify" }, .script)
+        rejected({ $0.id = "Bad Id" })
+        rejected({ $0.label = "" ; $0.shortcut = " " })
+        rejected({ $0.eventTypes = [] })
+        rejected({ $0.eventTypes = ["chat", "chat"] })
+        rejected({ $0.timeoutSeconds = 0 })
+        rejected({ $0.timeoutSeconds = 3601 })
+        rejected({ $0.person = "22222222-2222-4222-8222-222222222222" })
+        rejected({ $0.inputFields = ["activity"] }, .script)
+        var ok = document.initial
+        ok.actions = [TriggerAction(id: "a1", label: "One", kind: .shortcut, shortcut: "Notify", person: uuid)]
+        XCTAssertNoThrow(try document.reviewChanges(ok))
+        var duplicate = ok
+        duplicate.actions.append(TriggerAction(id: "a1", label: "Two", kind: .script, script: "/tmp/run.sh"))
+        XCTAssertThrowsError(try document.reviewChanges(duplicate))
+        var tooMany = ok
+        tooMany.actions = (0..<11).map { TriggerAction(id: "a\($0)", label: "A\($0)", kind: .shortcut, shortcut: "S") }
+        XCTAssertThrowsError(try document.reviewChanges(tooMany))
+        // Removing a person that an action still points at is refused.
+        var removed = ok
+        removed.targets = []
+        XCTAssertThrowsError(try document.reviewChanges(removed))
+        // Turning actions on needs at least one enabled action.
+        var empty = document.initial
+        empty.triggerEnabled = true
+        XCTAssertThrowsError(try document.reviewChanges(empty))
+        var disabledOnly = ok
+        disabledOnly.triggerEnabled = true
+        disabledOnly.actions[0].enabled = false
+        XCTAssertFalse(disabledOnly.triggerEnabled)
+    }
+
+    func testReviewTextNeverShowsShortcutNamesOrScriptPaths() throws {
+        let document = try ConfigDocument(data: Data(#"{"targets":[]}"#.utf8))
+        var draft = document.initial
+        draft.actions = [TriggerAction(id: "a1", label: "Wake lamp", kind: .shortcut, shortcut: "Secret Shortcut"),
+                         TriggerAction(id: "a2", label: "Log it", kind: .script, script: "/Users/private/run.sh", inputFields: ["sender"], timeoutSeconds: 9)]
+        let text = try document.reviewChanges(draft).map { $0.oldValue + $0.newValue }.joined()
+        XCTAssertTrue(text.contains("Wake lamp")); XCTAssertTrue(text.contains("9s limit"))
+        XCTAssertFalse(text.contains("Secret Shortcut")); XCTAssertFalse(text.contains("/Users/private"))
+    }
+
+    func testMultipleActionsPassTheRealBackendValidator() throws {
+        let paths = (ProcessInfo.processInfo.environment["PATH"] ?? "").split(separator: ":")
+        guard let node = paths.map({ "\($0)/node" }).first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            throw XCTSkip("Node is not available on PATH")
+        }
+        let checkout = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().deletingLastPathComponent()
+        let (_, store) = try fixture()
+        let uuid = "11111111-1111-4111-8111-111111111111"
+        try Data(#"{"targets":[{"uuid":"\#(uuid)","confirmed":true}],"trigger":{"enabled":true,"dryRun":false,"shortcut":"Old"}}"#.utf8).write(to: store.config)
+        let document = try store.load()
+        var draft = document.initial
+        draft.actions = [
+            TriggerAction(id: "a1", label: "Lamp", kind: .shortcut, shortcut: "Lamp", person: uuid, inputFields: ["sender", "time"]),
+            TriggerAction(id: "a2", label: "Log", kind: .script, script: "/bin/echo", eventTypes: ["snap"], inputFields: ["sender"], timeoutSeconds: 12)]
+        try store.apply(document: document, draft: draft,
+            validateBackend: { try BackendValidator().validate(node: node, checkout: checkout, candidate: $0) },
+            restart: {})
+        let saved = try store.load().initial
+        XCTAssertEqual(saved.actions, draft.actions)
+        // The backend refuses the older fields next to explicit actions, so they were cleared.
+        let text = try String(contentsOf: store.config, encoding: .utf8)
+        XCTAssertFalse(text.contains("\"shortcut\" : \"Old\""))
     }
 
     func testGuidedShortcutUsesRealSettingsValidation() throws {
         let empty = try ConfigDocument(data: Data(#"{"targets":[]}"#.utf8))
         let savedForLater = try GuidedSetupShortcut.draft(document: empty, name: "  Notify  ", freshSetup: true)
-        XCTAssertEqual(savedForLater.shortcut, "Notify")
+        XCTAssertEqual(savedForLater.primaryShortcut, "Notify")
         XCTAssertTrue(savedForLater.triggerEnabled)
         XCTAssertFalse(savedForLater.triggerDryRun)
         let roundTrip = try ConfigDocument(data: empty.encoded(savedForLater))
-        XCTAssertEqual(roundTrip.initial.shortcut, "Notify")
+        XCTAssertEqual(roundTrip.initial.primaryShortcut, "Notify")
         XCTAssertTrue(roundTrip.initial.triggerEnabled)
         XCTAssertFalse(roundTrip.initial.triggerDryRun)
 
@@ -132,12 +246,12 @@ final class SettingsTests: XCTestCase {
         let switched = try GuidedSetupShortcut.draft(document: old, name: "Other", freshSetup: false)
         XCTAssertTrue(switched.triggerEnabled)
         XCTAssertFalse(switched.triggerDryRun)
-        XCTAssertEqual(switched.script, "")
+        XCTAssertFalse(switched.hasScriptAction)
         let oldActive = try ConfigDocument(data: Data(#"{"targets":[{"uuid":"11111111-1111-4111-8111-111111111111","confirmed":true}],"trigger":{"enabled":true,"dryRun":false,"script":"/tmp/action.sh"}}"#.utf8))
         let switchedActive = try GuidedSetupShortcut.draft(document: oldActive, name: "Other", freshSetup: false)
         XCTAssertTrue(switchedActive.triggerEnabled)
         XCTAssertFalse(switchedActive.triggerDryRun)
-        XCTAssertEqual(switchedActive.script, "")
+        XCTAssertFalse(switchedActive.hasScriptAction)
         XCTAssertThrowsError(try GuidedSetupShortcut.draft(document: old, name: "Other", freshSetup: true))
         XCTAssertThrowsError(try GuidedSetupShortcut.draft(document: empty, name: " ", freshSetup: true))
         XCTAssertThrowsError(try GuidedSetupShortcut.draft(document: empty, name: "Bad\nName", freshSetup: true))
@@ -160,7 +274,7 @@ final class SettingsTests: XCTestCase {
                 validateBackend: { try BackendValidator().validate(node: node, checkout: checkout, candidate: $0) },
                 restart: { restarted = true })
             XCTAssertTrue(restarted)
-            XCTAssertEqual(try store.load().initial.shortcut, "Fixture")
+            XCTAssertEqual(try store.load().initial.primaryShortcut, "Fixture")
             XCTAssertTrue(try store.load().initial.triggerEnabled)
             XCTAssertFalse(try store.load().initial.triggerDryRun)
         }
@@ -172,17 +286,17 @@ final class SettingsTests: XCTestCase {
         untouched.gap = "55"
         let preserved = try ConfigDocument(data: document.encoded(untouched)).initial
         XCTAssertTrue(preserved.triggerDryRun)
-        XCTAssertEqual(preserved.script, "/tmp/action.sh")
+        XCTAssertEqual(preserved.actions.map(\.script), ["/tmp/action.sh"])
         XCTAssertTrue(preserved.alertsEnabled)
         XCTAssertFalse(preserved.alertsDryRun)
         XCTAssertEqual(preserved.alertsCooldown, "42")
         XCTAssertEqual(preserved.alertsTimeout, "8")
         ShortcutAction.select("Fixture", in: &untouched)
         let selected = try ConfigDocument(data: document.encoded(untouched)).initial
-        XCTAssertEqual(selected.shortcut, "Fixture")
+        XCTAssertEqual(selected.primaryShortcut, "Fixture")
         XCTAssertTrue(selected.triggerEnabled)
         XCTAssertFalse(selected.triggerDryRun)
-        XCTAssertTrue(selected.script.isEmpty)
+        XCTAssertFalse(selected.hasScriptAction)
         XCTAssertTrue(selected.alertsEnabled)
         XCTAssertEqual(selected.alertsCooldown, "42")
         ShortcutAction.select("", in: &untouched)
