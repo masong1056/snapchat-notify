@@ -10,7 +10,7 @@ const { runService, configuredTargets } = require("./remote-service");
 const { shortFingerprint } = require("./remote-cert");
 const { DEFAULT_PORT, LIMITS, displayCode } = require("./remote-protocol");
 
-const SUBCOMMANDS = "remote enable [--port N] | disable | status | pair-start | pending | approve <id> | deny <id> | devices | forget <id> | targets | label <target-id> [text] | install-agent | uninstall-agent | agent-status | serve";
+const SUBCOMMANDS = "remote enable [--port N] | disable | status | snapshot | pair-start | pair-cancel | pending | approve <id> | deny <id> | devices | forget <id> | targets | label <target-id> [text] | install-agent | uninstall-agent | agent-status | serve";
 
 // Remote administration for the owner. Output goes to the owner's own terminal; the gateway process
 // (`serve`) prints nothing sensitive because its output is written to a local log file.
@@ -45,6 +45,38 @@ async function remoteCommand(args, { storage, codeRoot, env = process.env, print
     print(`Paired devices: ${store.devicesOrEmpty().length}; pending requests: ${store.listPending().length}; connected now: ${gateway?.streams ?? 0}`);
     print(`Pairing code active: ${store.pairing() ? "yes" : "no"}`);
     print(`Forwarded events: ${state.eventTypes.join(", ") || "none"}`);
+  } else if (action === "snapshot" && rest.length === 0) {
+    // One read-only JSON document for the Remote Devices screen. It never contains keys, request ids beyond
+    // an 8-character prefix, or the Snapchat name of anyone who is not a configured target on this Mac.
+    const state = store.stateOrOff();
+    const identity = store.identity();
+    let gateway = store.readJson("status.json", null);
+    if (gateway && age(gateway.updated_at) > 20000) gateway = null;
+    const seen = store.seen();
+    const pairing = store.pairing();
+    let targets = [];
+    if (state.salt) {
+      const { loadConfig } = require("./config");
+      const config = loadConfig(path.join(storage.home, "config.json"));
+      const names = new Map((config.targets || []).map((target) => [store.targetId(target.uuid), target.displayName]));
+      targets = configuredTargets(store, storage.home).map((item) => ({
+        id: item.id, enabled: Boolean(item.enabled), label: state.labels[item.id] ?? null, local_name: names.get(item.id) ?? null }));
+    }
+    print(JSON.stringify({
+      version: 1,
+      enabled: Boolean(state.enabled),
+      port: state.port,
+      gateway: gateway ? { state: String(gateway.state), address: gateway.address ?? null, port: gateway.port ?? null, streams: gateway.streams ?? 0 } : null,
+      tailscale_address: tailnetAddress() ?? null,
+      fingerprint: identity ? shortFingerprint(identity.fingerprint) : null,
+      pairing: pairing ? { code: displayCode(pairing.code), expires_at: new Date(pairing.expiresAt).toISOString() } : null,
+      pending: store.listPending().filter((item) => item.status === "pending").map((item) => ({
+        id: item.id.slice(0, 8), nickname: item.nickname, hostname: item.hostname, os: item.os, client_version: item.clientVersion })),
+      devices: store.devicesOrEmpty().map((device) => ({
+        id: device.id.slice(0, 8), nickname: device.nickname, hostname: device.hostname, os: device.os,
+        client_version: seen[device.id]?.clientVersion ?? device.clientVersion, last_seen: seen[device.id]?.lastSeen ?? null })),
+      targets
+    }));
   } else if (action === "pair-start" && rest.length === 0) {
     const state = store.stateOrOff();
     const identity = store.identity();
@@ -55,6 +87,9 @@ async function remoteCommand(args, { storage, codeRoot, env = process.env, print
     print(`Server address: ${tailnetAddress() ?? "(waiting for Tailscale)"}:${state.port}`);
     print(`Server fingerprint: ${shortFingerprint(identity.fingerprint)}`);
     print("Enter the address and code on the other device, check that it shows the same fingerprint, then run: remote pending");
+  } else if (action === "pair-cancel" && rest.length === 0) {
+    store.clearPairing();
+    print("No pairing code is active.");
   } else if (action === "pending" && rest.length === 0) {
     const items = store.listPending();
     if (!items.length) print("No devices are waiting for approval.");

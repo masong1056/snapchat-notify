@@ -32,7 +32,7 @@ Snapchat Notify is an experimental macOS app that watches **Snapchat Web** for a
 - Runs a separate Google Chrome window used only for Snapchat Web and watches the notifications Snapchat Web raises there.
 - Recognises chats, Snaps, calls and missed calls from the people you selected and records that they happened (type and time, not message text).
 - Optionally runs one Apple Shortcut when matching activity is detected.
-- **Remote (preview, off by default, command line only):** can tell your own paired devices on your Tailscale network that activity happened, without names, ids or commands. No client app yet; needs a runtime update. See [`docs/REMOTE.md`](docs/REMOTE.md).
+- **Remote (preview, off by default, Advanced mode ▸ Remote Devices page):** can tell your own paired devices on your Tailscale network that activity happened, without names, ids or commands. The client apps are separate; the helper part needs a runtime update. See [`docs/REMOTE.md`](docs/REMOTE.md).
 - Starts its two background services when you log in and restarts them if they exit.
 
 **Does not**
