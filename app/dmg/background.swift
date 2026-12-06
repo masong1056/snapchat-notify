@@ -1,6 +1,7 @@
 // Renders the DMG window background as a TIFF in the app's own look: the yellow accent of the app and its icon
 // on the light surface palette (see SnapCore/VioletPalette.swift, light scheme).
-// Usage: swift background.swift <output.tiff> <scale>
+// Usage: swift background.swift <output.tiff> <scale> [title] [subtitle]
+// The title and subtitle default to the Snapchat Notify wording; the Remote app's image passes its own.
 // The image is 660 x 420 points; scale 2 gives the Retina image.
 //
 // Finder draws icon labels in dark text over a picture background in light and dark mode, so the picture is
@@ -10,8 +11,8 @@
 import AppKit
 
 let args = CommandLine.arguments
-guard args.count == 3, let scale = Int(args[2]), scale == 1 || scale == 2 else {
-    FileHandle.standardError.write(Data("usage: background.swift <output.tiff> <1|2>\n".utf8))
+guard args.count == 3 || args.count == 5, let scale = Int(args[2]), scale == 1 || scale == 2 else {
+    FileHandle.standardError.write(Data("usage: background.swift <output.tiff> <1|2> [title subtitle]\n".utf8))
     exit(2)
 }
 
@@ -54,8 +55,8 @@ func draw(_ text: String, size: CGFloat, weight: NSFont.Weight, hex: UInt32, cen
     line.draw(in: NSRect(x: 40, y: flipY(centerY) - box.height / 2, width: CGFloat(width) - 80, height: box.height))
 }
 
-draw("Install Snapchat Notify", size: 24, weight: .bold, hex: 0x15150F, centerY: 46)
-draw("Drag the app onto Applications, then open it to start setup.", size: 13, weight: .regular, hex: 0x57574F,
+draw(args.count == 5 ? args[3] : "Install Snapchat Notify", size: 24, weight: .bold, hex: 0x15150F, centerY: 46)
+draw(args.count == 5 ? args[4] : "Drag the app onto Applications, then open it to start setup.", size: 13, weight: .regular, hex: 0x57574F,
      centerY: 76)
 
 // One white plate behind each icon and its label.

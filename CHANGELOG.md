@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Snapchat Notify Remote has its own icon and a polished DMG:** The Remote app now uses its own Icon Composer icon (`remote-app/AppIcon.icon`, compiled the same way as the Snapchat Notify icon) and the same icon on the disk image. The Remote DMG now opens to the same yellow window as the Snapchat Notify one, with plates, an arrow and an Applications link, built with the same hash-pinned tool and the same checks. No change to the Snapchat Notify DMG or to how the Remote app works.
+
 - **Remote labels now come from People nicknames:** The label devices see for a person is now simply the nickname you gave them on the People page, read fresh for each event, so renaming someone changes it at once. It is never the Snapchat name or the person's id, and a person with no nickname is sent with no label (devices still get the anonymous target id). The separate `remote label` step is retired: the command and the Remote Devices page's label box are gone or harmless, and any label saved earlier is ignored. The Remote Devices page now shows what each person is sent as. The Remote app is unchanged. **Needs a runtime update** to reach an existing install (the helper changed); the page change ships with the next app build. See [`docs/REMOTE.md`](docs/REMOTE.md).
 
 ## 1.2.0

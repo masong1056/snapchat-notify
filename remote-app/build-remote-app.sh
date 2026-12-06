@@ -1,7 +1,8 @@
 #!/bin/sh
 # Builds "Snapchat Notify Remote.app": the SwiftUI shell plus the Go listener core, as one universal app.
 #   sh remote-app/build-remote-app.sh
-# "-" is ad-hoc signing and needs no account. The app has no icon file on purpose (the Snapchat Notify icon is not used here).
+# "-" is ad-hoc signing and needs no account. The icon is remote-app/AppIcon.icon (the owner's Icon Composer file,
+# never modified); remote-app/AppIcon.icns is its precompiled fallback for machines without Xcode 26 or newer.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO=$(dirname "$ROOT")
@@ -34,6 +35,23 @@ lipo -create "$GOTMP/core-arm64" "$GOTMP/core-amd64" -output "$APP/Contents/Help
 chmod 755 "$APP/Contents/Helpers/snapchat-notify-remote"
 ditto "$BIN/Sparkle.framework" "$APP/Contents/Frameworks/Sparkle.framework"
 cp "$REPO/LICENSE" "$APP/Contents/Resources/LICENSE"
+
+ditto "$ROOT/AppIcon.icon" "$APP/Contents/Resources/AppIcon.icon"
+XCODE_MAJOR=$(xcodebuild -version 2>/dev/null | sed -n 's/^Xcode \([0-9][0-9]*\).*/\1/p')
+if [ "${XCODE_MAJOR:-0}" -ge 26 ]; then
+    ICON_OUTPUT=$(mktemp -d "$OUTPUT/icon-XXXXXX")
+    xcrun actool "$ROOT/AppIcon.icon" --compile "$ICON_OUTPUT" \
+        --platform macosx --minimum-deployment-target 15.0 --app-icon AppIcon \
+        --output-partial-info-plist "$ICON_OUTPUT/icon-info.plist"
+    test -f "$ICON_OUTPUT/AppIcon.icns"
+    test -f "$ICON_OUTPUT/Assets.car"
+    cp "$ICON_OUTPUT/AppIcon.icns" "$ICON_OUTPUT/Assets.car" "$APP/Contents/Resources/"
+    rm -rf "$ICON_OUTPUT"
+else
+    echo "Xcode 26 or newer is unavailable; using the precompiled app icon."
+    cp "$ROOT/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+    /usr/libexec/PlistBuddy -c 'Delete :CFBundleIconName' "$APP/Contents/Info.plist"
+fi
 
 sign() {
     if [ "$SIGN_IDENTITY" = "-" ]; then
