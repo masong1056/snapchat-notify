@@ -14,6 +14,11 @@
 #   FEED_BASE   base URL the archive will be served from
 #               (default https://github.com/<repo>/releases/download/v<version>; set REPO or edit below)
 #   SPARKLE_KEYCHAIN_ACCOUNT   sign with a key in the login keychain instead (local testing only)
+#   CHANGELOG   path to the changelog whose "## <version>" section becomes the release notes
+#               (default CHANGELOG.md at the repository root)
+#
+# The release notes shown in Sparkle's update window are the CHANGELOG section for the app version. The script
+# stops with an error if that section is missing or empty.
 set -eu
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 OUTPUT="$ROOT/build"
@@ -36,6 +41,11 @@ MIN_OS=$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$PLIST")
 case "$VERSION" in ''|*[!0-9.]*) echo "Unexpected app version: $VERSION" >&2; exit 1 ;; esac
 # Sparkle compares CFBundleVersion, so it must be a whole number that goes up with every release.
 case "$BUILD" in ''|*[!0-9]*) echo "CFBundleVersion must be a whole number, found: $BUILD" >&2; exit 1 ;; esac
+
+# Release notes: the CHANGELOG section for this version, embedded as Markdown. A "]]>" in the text would end
+# the CDATA block early, so it is split across two blocks.
+NOTES=$(sh "$ROOT/changelog-section.sh" "$VERSION" "${CHANGELOG:-$ROOT/../CHANGELOG.md}") || exit 1
+NOTES=$(printf '%s\n' "$NOTES" | sed 's/]]>/]]]]><![CDATA[>/g')
 
 BASE="${FEED_BASE:-https://github.com/$REPO/releases/download/v$VERSION}"
 ZIP_NAME="Snapchat-Notify-$VERSION.zip"
@@ -67,6 +77,9 @@ cat > "$APPCAST" <<EOF
             <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
             <sparkle:minimumSystemVersion>$MIN_OS</sparkle:minimumSystemVersion>
             <pubDate>$PUBDATE</pubDate>
+            <description sparkle:format="markdown"><![CDATA[
+$NOTES
+]]></description>
             <enclosure url="$BASE/$ZIP_NAME" length="$LENGTH" type="application/octet-stream" sparkle:edSignature="$SIGNATURE" />
         </item>
     </channel>

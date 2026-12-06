@@ -43,6 +43,8 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match the app version $VERSION in app/Info.plist." >&2
             exit 1
           fi
+          # Fail early, with or without the signing key, if the CHANGELOG has no notes for this version.
+          sh app/changelog-section.sh "$VERSION" > /dev/null
           xcodebuild -version
 
       - name: Import signing certificate (notarization only)
