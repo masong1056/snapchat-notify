@@ -4,6 +4,8 @@ The Remote gateway lets **other devices you own on your own Tailscale network** 
 
 > **Runtime update needed.** Remote lives in the helper (Node) code, so an existing install gets it only after **Diagnostics → Preview runtime update…** (Advanced mode) in a build that bundles it. The Remote Devices page (below) is part of the app, but it can only manage Remote once the runtime includes the `snapshot` and `pair-cancel` commands.
 
+> **Windows and Linux: coming later (not available in 1.2.0).** Snapchat Notify Remote is available for macOS only for now. No date is promised.
+
 Nothing is sent and nothing listens unless **you** turn it on. Detection, history and Shortcuts behave exactly as before; Remote receives a copy of each qualifying event and any failure in it is swallowed so it can never affect them.
 
 ## What it does

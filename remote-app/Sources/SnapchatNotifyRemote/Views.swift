@@ -71,6 +71,7 @@ struct SetupView: View {
             Text("This app listens to a Mac that runs Snapchat Notify and runs your own Shortcut, program or shell line on this computer when that Mac sees activity.")
             Text("It only receives a short type of event (chat, snap, call, missed call). It never receives message text, and the server never sends commands: what runs here is whatever you set up here.")
             Text("You need Tailscale on both computers, and the server's owner has to approve this device.").foregroundStyle(.secondary)
+            Text(model.otherPlatforms).font(.callout.bold())
             Button("Get started") { model.setupStep = .tailscale }.buttonStyle(PillButtonStyle(primary: true))
         }
     }
@@ -269,6 +270,10 @@ struct SettingsPage: View {
                 } else {
                     Text("Updates aren't available in this build.").foregroundStyle(.secondary)
                 }
+                Divider()
+                Text("About").font(.headline)
+                Text("Snapchat Notify Remote \(model.appVersion), for macOS.").foregroundStyle(.secondary)
+                Text(model.otherPlatforms).font(.callout.bold())
                 Divider()
                 Button("Forget this server…", role: .destructive) { confirmForget = true }.buttonStyle(PillButtonStyle())
                 Text("Removes this device's key, the server and your commands from this Mac. The server's owner can also remove the device on their screen.")

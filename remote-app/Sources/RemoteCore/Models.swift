@@ -17,6 +17,11 @@ public enum RemoteError: LocalizedError, Equatable {
     }
 }
 
+/// Shown wherever the app introduces itself, so nobody expects a Windows or Linux build yet. No dates are promised.
+public func otherPlatformsNotice(version: String) -> String {
+    "Windows and Linux: coming later (not available in \(version)). Snapchat Notify Remote is available for macOS only for now."
+}
+
 public let forwardableEvents = ["chat", "snap", "calling", "missed_call"]
 
 public func eventTitle(_ event: String) -> String {

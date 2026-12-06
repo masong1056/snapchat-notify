@@ -2,7 +2,7 @@
 
 This is the cross-platform engine of "Snapchat Notify Remote". It pairs with a Snapchat Notify server over your Tailscale network, listens for activity events, and runs commands **you** configured on this computer. It is listener-only and has no dependencies beyond the Go standard library.
 
-Status: **preview, not released.** The macOS app ([`remote-app/`](../remote-app/README.md), a SwiftUI shell) wraps this core; Windows and Linux shells come later. Nothing here changes the Snapchat Notify app or its detection.
+Status: **preview, not released.** The macOS app ([`remote-app/`](../remote-app/README.md), a SwiftUI shell) wraps this core; **Windows and Linux: coming later (not available in 1.2.0)**; no date is promised. Nothing here changes the Snapchat Notify app or its detection.
 
 ## What it does
 
