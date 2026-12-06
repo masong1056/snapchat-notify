@@ -59,16 +59,19 @@ public struct OverviewPresentation {
             case .degraded: snapchat = "Snapchat page needs attention"
             default: snapchat = "Snapchat connection is unknown"
             }
-            switch status.targetConfigured {
-            case true:
-                let count = status.targetCount
-                if let count, count > 1 {
-                    target = "\(count) people selected"
+            if let configured = status.targetConfigured {
+                if configured {
+                    let count = status.targetCount
+                    if let count, count > 1 {
+                        target = "\(count) people selected"
+                    } else {
+                        target = status.overall.level == .healthy ? "Watching for selected activity" : "Person selected"
+                    }
                 } else {
-                    target = status.overall.level == .healthy ? "Watching for selected activity" : "Person selected"
+                    target = "Choose someone to watch"
                 }
-            case false: target = "Choose someone to watch"
-            case nil: target = "Selected person couldn’t be checked"
+            } else {
+                target = "Selected person couldn’t be checked"
             }
         } else {
             browser = "Browser status is unknown"
