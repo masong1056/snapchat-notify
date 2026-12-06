@@ -22,7 +22,7 @@ What is reproducible: the contents, the window layout and the checks. The DMG fi
 
 How the window is made:
 
-- `app/dmg/background.swift` draws the background (the app's yellow look: light yellow gradient, white plates behind the icons and a yellow arrow) at 1x and 2x, and `tiffutil` combines them into one TIFF whose Retina image is marked 144 dpi (the script fails if it is not). The icon centres in `background.swift` must match `icon_locations` in `app/dmg/settings.py`.
+- `app/dmg/background.swift` draws the background (the app's yellow look: light yellow gradient, white plates behind the icons and a yellow arrow) at 1x and 2x, and `tiffutil` combines them into one TIFF whose Retina image is marked 144 dpi (the script fails if it is not). The icon centres in `background.swift` must match `icon_locations` in `app/dmg/settings.py`. `app/dmg/check-background.swift` runs on the built and the mounted background and fails the build if the plates, arrow pill or backdrop are not in both images.
 - `app/dmg/settings.py` sets the window size, icon size and icon positions.
 - `app/dmg/requirements.txt` pins `dmgbuild`, `ds_store` and `mac_alias` by hash, and the script installs them with `--require-hashes` into `app/build/dmg-venv`. `dmgbuild` writes the Finder view settings directly, so no Finder or GUI session is needed. Keep `dmgbuild` at 1.6.7 or newer: earlier versions also wrote a background bookmark that newer Finder versions can ignore, which leaves the window plain with no background (reported upstream as dmgbuild issue 273).
 - The volume icon is a read-only copy of the app's own `AppIcon.icns`; no icon file is modified.
