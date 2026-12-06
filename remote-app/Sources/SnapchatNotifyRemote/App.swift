@@ -11,7 +11,11 @@ struct SnapchatNotifyRemoteApp: App {
             RootView(model: model, updater: updater)
         }
         .commands {
-            CommandGroup(after: .appInfo) {
+            CommandGroup(replacing: .appInfo) {
+                Button("About Snapchat Notify Remote") {
+                    NSApp.orderFrontStandardAboutPanel(options: [.credits: NSAttributedString(string: model.otherPlatforms)])
+                    NSApp.activate(ignoringOtherApps: true)
+                }
                 Button("Check for Updates…") { updater.checkForUpdates() }
                     .disabled(!updater.isAvailable || !updater.canCheckForUpdates)
             }

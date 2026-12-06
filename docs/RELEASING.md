@@ -29,10 +29,10 @@ How the window is made:
 
 ## Release checklist
 
-1. Set the new version in `app/Info.plist` (`CFBundleShortVersionString`, and `CFBundleVersion` as a whole number higher than the previous release; Sparkle compares the latter). In `CHANGELOG.md`, rename the finished entries from "Unreleased" to a `## <version>` heading: that section is shown as the release notes in the update window, and the release workflow fails early if it is missing or empty (`sh app/changelog-section.sh <version>` prints it so you can check).
+1. Set the new version in `app/Info.plist` **and the same version and build in `remote-app/Info.plist`** (Snapchat Notify Remote is released together with the app: one version, one tag; the workflow stops if they differ). The version is `CFBundleShortVersionString`, and `CFBundleVersion` as a whole number higher than the previous release; Sparkle compares the latter). In `CHANGELOG.md`, rename the finished entries from "Unreleased" to a `## <version>` heading: that section is shown as the release notes in the update window, and the release workflow fails early if it is missing or empty (`sh app/changelog-section.sh <version>` prints it so you can check).
 2. Run the tests on Apple Silicon and under Rosetta (see the README, Build and development). The release workflow does not run the tests.
 3. Merge to `main`, then tag and push: `git tag v<version>` and `git push origin v<version>`. The tag must equal `v` plus the Info.plist version, or the workflow stops.
-4. The **Release** workflow (`.github/workflows/release.yml`) builds the universal app, makes the DMG, checks the SHA-256 file and creates a GitHub Release with the DMG and the `.sha256` file attached, plus the update zip and `appcast.xml` when the `SPARKLE_ED_PRIVATE_KEY` secret exists (see Updates below). The release is a **draft** until you publish it, unless the repository variable `RELEASE_PUBLISH` is `true`.
+4. The **Release** workflow (`.github/workflows/release.yml`) builds the universal app, makes the DMG, checks the SHA-256 file and creates a GitHub Release with the DMG and the `.sha256` file attached, plus the update zip and `appcast.xml` when the `SPARKLE_ED_PRIVATE_KEY` secret exists (see Updates below). It also builds Snapchat Notify Remote and attaches its DMG, `.sha256`, and (with its own secret) its zip and `appcast-remote.xml` (see Snapchat Notify Remote below). The release is created only after every build step succeeded. The release is a **draft** until you publish it, unless the repository variable `RELEASE_PUBLISH` is `true`.
 5. Download the DMG from the draft, open it, install, and check the first launch before publishing.
 
 Running the workflow by hand (Actions ▸ Release ▸ Run workflow) only builds and uploads the files as a workflow artifact; it creates no release. It must be on the default branch to appear in that list.
@@ -70,6 +70,54 @@ rm -P "$HOME/sparkle-private.key"
 **Private repository.** While the repository is private, release assets need a signed-in GitHub account, so other people's copies cannot fetch the appcast or the zip and their update check fails. Updates work for others only once the repository (or at least its releases) is public.
 
 **Tested:** one update from a 1.0.0 test build to a 1.0.1 (build 2) test build on Apple Silicon, using a local web server, a throwaway key and the real Sparkle download, verify and install-on-quit steps; the updated app passed `codesign --verify --deep --strict`. **Unverified:** a real download from GitHub, clicking through Sparkle's update window, Gatekeeper behaviour for the updated copy, Intel hardware, and the workflow run with the real secret (it has only been checked as YAML and by running `make-appcast.sh` locally).
+
+## Snapchat Notify Remote (released together)
+
+The Remote app for macOS (`remote-app/`) ships from the same tag and the same workflow run, with its own files and its own update key.
+
+| File | What it is |
+|---|---|
+| `Snapchat-Notify-Remote-<version>.dmg` and `.dmg.sha256` | The Remote app's disk image (plain drag-to-Applications; no plates layout). |
+| `Snapchat-Notify-Remote-<version>.zip` | Signed update archive. Needs the secret below. |
+| `appcast-remote.xml` | The Remote app's update feed. Its `SUFeedURL` is `https://github.com/masong1056/snapchat-notify/releases/latest/download/appcast-remote.xml`. |
+
+**One version.** `remote-app/Info.plist` must have exactly the same `CFBundleShortVersionString` and `CFBundleVersion` as `app/Info.plist`, and the tag must be `v<that version>`. The workflow fails before building anything if they differ. The Go core's `version` reports the same number (it is injected at build time). The CHANGELOG section for the version is used as the Remote update notes too.
+
+**Its own key.** The Remote app uses a separate Sparkle key pair so the two apps can never sign for each other. The public half is `SUPublicEDKey` in `remote-app/Info.plist` (it is a placeholder until you generate the key). The private half goes into the repository secret `SPARKLE_ED_PRIVATE_KEY_REMOTE` and is never committed, pasted or logged. `remote-app/make-remote-appcast.sh` hands it to `sign_update` on stdin, like the server script. Generate it once on a Mac (build once first, so SwiftPM fetches Sparkle's tools):
+
+```sh
+swift build --package-path remote-app
+```
+
+```sh
+remote-app/.build/artifacts/sparkle/Sparkle/bin/generate_keys --account snapchat-notify-remote-release
+```
+
+The second command prints the **public** key. Put it in `remote-app/Info.plist` as `SUPublicEDKey`. Then export the private key to a temporary file, store it as the secret and delete the file:
+
+```sh
+remote-app/.build/artifacts/sparkle/Sparkle/bin/generate_keys --account snapchat-notify-remote-release -x "$HOME/sparkle-remote-private.key"
+```
+
+```sh
+gh secret set SPARKLE_ED_PRIVATE_KEY_REMOTE < "$HOME/sparkle-remote-private.key"
+```
+
+```sh
+rm -P "$HOME/sparkle-remote-private.key"
+```
+
+**What the workflow does in each case**
+
+* **Placeholder public key (the state today):** the Remote app is **not built or attached**; the run logs a warning and produces the Snapchat Notify release exactly as before. If the secret is set while the placeholder is still in `Info.plist`, the run fails (a mismatch that would ship an app that cannot verify its updates).
+* **Real public key, no secret:** the Remote DMG is built and attached; the Remote zip and `appcast-remote.xml` are skipped with a notice. Installed Remote apps would not be offered the update.
+* **Real public key and secret:** everything is attached.
+
+**Never delete `appcast-remote.xml` or the Remote zip from a published release**, for the same reason as the Snapchat Notify appcast above: the Remote app's update check reads `appcast-remote.xml` from the latest release, so removing it makes every installed Remote app report an update error until the files are restored.
+
+**Not notarized.** The Remote DMG is ad-hoc signed like the app by default. Unlike the server DMG, the workflow does not notarize it, even when `NOTARIZE` is on; the release notes say so.
+
+**Build locally:** `sh remote-app/make-remote-dmg.sh` (needs Go; see `remote-app/README.md`).
 
 ## Notarization (disabled)
 

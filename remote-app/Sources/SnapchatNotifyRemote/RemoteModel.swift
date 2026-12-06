@@ -50,6 +50,9 @@ final class RemoteModel: ObservableObject {
     private var timer: Timer?
     private var ticks = 0
 
+    var appVersion: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "this version" }
+    var otherPlatforms: String { otherPlatformsNotice(version: appVersion) }
+
     var coreBinary: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/snapchat-notify-remote") }
 
     init() {

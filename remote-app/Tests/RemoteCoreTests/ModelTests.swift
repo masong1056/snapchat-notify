@@ -2,6 +2,12 @@ import XCTest
 @testable import RemoteCore
 
 final class ModelTests: XCTestCase {
+    func testOtherPlatformsNoticeIsPlainAndPromisesNoDate() {
+        let text = otherPlatformsNotice(version: "1.2.0")
+        XCTAssertTrue(text.hasPrefix("Windows and Linux: coming later (not available in 1.2.0)."))
+        XCTAssertFalse(text.contains("20"), "no dates")
+    }
+
     func testStatusParsesPeopleAndRejectsBadIds() throws {
         let good = #"{"paired":true,"version":"1.0","commands":2,"server":"100.64.0.1:47631","people":[{"id":"0123456789abcdef0123456789abcdef","label":"Friend","enabled":true}]}"#
         let status = try CoreStatus.parse(Data(good.utf8))

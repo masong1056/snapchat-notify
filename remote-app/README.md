@@ -2,6 +2,8 @@
 
 A small macOS app that listens to your own Snapchat Notify server over Tailscale and runs a Shortcut, program or shell line **on this Mac** when the server reports activity from a person you chose. It is a separate app from Snapchat Notify (its own bundle id, its own DMG and its own update feed) and it wraps the Go listener in [`remote-client/`](../remote-client/README.md).
 
+> **Windows and Linux: coming later (not available in 1.2.0).** Snapchat Notify Remote is available for macOS only for now. No date is promised.
+
 Status: **preview, not released.** Protocol and safety rules are in [`docs/REMOTE.md`](../docs/REMOTE.md).
 
 ## What the app does
@@ -10,7 +12,7 @@ Status: **preview, not released.** Protocol and safety rules are in [`docs/REMOT
 * **Status, Commands, Activity, Settings:** connection state, the commands this Mac will run (with Test, enable/disable, remove), the last runs (time, command name, event kind, result; no message text, names or output), start-at-login, updates, and Forget.
 * **Background listener:** optional, per user. It is a launchd agent named `com.snapchat-notify.remote-client` at `~/Library/LaunchAgents/` that runs the bundled core's `listen`. The app only rewrites or removes that file if its Label and program path are the Remote app's own; at launch it repairs the path if you moved or updated the app. Logs go to `~/Library/Logs/SnapchatNotifyRemote/`.
 * **Menu-bar item** shows the connection state and opens the window.
-* **Updates:** Sparkle with this app's own feed and key. Automatic checks are on, and you are always asked before anything installs. Updates stay **off** until a real public key replaces the placeholder in `Info.plist`.
+* **Updates:** Sparkle with this app's own feed and key. Automatic checks are on, and you are always asked before anything installs. Updates stay **off** until a real public key replaces the placeholder in `Info.plist`. The app is released together with Snapchat Notify (one version, one tag) and the release workflow refuses to ship it while the placeholder is in place; see `docs/RELEASING.md`.
 
 ## Safety rules kept
 

@@ -7,6 +7,12 @@ name: Release
 # NOTARIZE is set to "true" (see docs/RELEASING.md). Releases are created as drafts unless the repository
 # variable RELEASE_PUBLISH is "true". If the secret SPARKLE_ED_PRIVATE_KEY is set, the run also attaches the
 # signed update archive and appcast.xml that the app's built-in updater reads; without it those are skipped.
+#
+# Snapchat Notify Remote (remote-app/) is released together with the app under the same version and tag. Its
+# DMG, update archive and appcast-remote.xml are built in the same run and the release is created only after
+# everything succeeded. The Remote update archive is signed with its own secret, SPARKLE_ED_PRIVATE_KEY_REMOTE.
+# While remote-app/Info.plist still carries the placeholder public key, the Remote app is not released at all
+# (with a clear warning) and the run produces the Snapchat Notify release exactly as before.
 on:
   push:
     tags:
@@ -46,6 +52,41 @@ jobs:
           # Fail early, with or without the signing key, if the CHANGELOG has no notes for this version.
           sh app/changelog-section.sh "$VERSION" > /dev/null
           xcodebuild -version
+
+      - name: Check the Remote app version and update key
+        id: remote
+        run: |
+          VERSION="${{ steps.version.outputs.version }}"
+          RPLIST=remote-app/Info.plist
+          RVERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$RPLIST")
+          RBUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$RPLIST")
+          BUILD=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' app/Info.plist)
+          # One coordinated version: the tag, the app and the Remote app must all agree. This is checked even
+          # when the Remote app ends up not being released.
+          if [ "$RVERSION" != "$VERSION" ] || [ "$RBUILD" != "$BUILD" ]; then
+            echo "Remote app is $RVERSION (build $RBUILD) but Snapchat Notify is $VERSION (build $BUILD). They are released together and must match." >&2
+            exit 1
+          fi
+          sh app/changelog-section.sh "$VERSION" > /dev/null
+          PUBKEY=$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$RPLIST")
+          case "$PUBKEY" in
+            ''|PLACEHOLDER*)
+              if [ -n "$REMOTE_KEY" ]; then
+                echo "SPARKLE_ED_PRIVATE_KEY_REMOTE is set but SUPublicEDKey in remote-app/Info.plist is still the placeholder. Put the matching public key in first." >&2
+                exit 1
+              fi
+              echo "::warning::SUPublicEDKey in remote-app/Info.plist is still the placeholder. The Remote app is NOT built or attached to this run. Generate the Remote update key (docs/RELEASING.md) and commit its public half."
+              echo "enabled=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "enabled=true" >> "$GITHUB_OUTPUT"
+              if [ -z "$REMOTE_KEY" ]; then
+                echo "::notice::SPARKLE_ED_PRIVATE_KEY_REMOTE is not set. The Remote DMG will be built, but no Remote update archive or appcast-remote.xml."
+              fi
+              ;;
+          esac
+        env:
+          REMOTE_KEY: ${{ secrets.SPARKLE_ED_PRIVATE_KEY_REMOTE }}
 
       - name: Import signing certificate (notarization only)
         if: vars.NOTARIZE == 'true'
@@ -101,6 +142,30 @@ jobs:
             echo "signed=true" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Build and verify the Remote DMG
+        if: steps.remote.outputs.enabled == 'true'
+        env:
+          SIGN_IDENTITY: ${{ vars.NOTARIZE == 'true' && secrets.MACOS_SIGN_IDENTITY || '-' }}
+        run: |
+          go version
+          sh remote-app/make-remote-dmg.sh
+          cd remote-app/build
+          shasum -a 256 -c "Snapchat-Notify-Remote-${{ steps.version.outputs.version }}.dmg.sha256"
+
+      - name: Build the signed Remote update archive and appcast
+        id: remote-appcast
+        if: steps.remote.outputs.enabled == 'true'
+        env:
+          SPARKLE_ED_PRIVATE_KEY_REMOTE: ${{ secrets.SPARKLE_ED_PRIVATE_KEY_REMOTE }}
+        run: |
+          if [ -z "$SPARKLE_ED_PRIVATE_KEY_REMOTE" ]; then
+            echo "::notice::SPARKLE_ED_PRIVATE_KEY_REMOTE is not set. Skipping the Remote update archive and appcast-remote.xml."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+          else
+            sh remote-app/make-remote-appcast.sh
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Remove signing material
         if: always()
         run: |
@@ -116,6 +181,10 @@ jobs:
             app/build/Snapchat-Notify-${{ steps.version.outputs.version }}.dmg.sha256
             app/build/Snapchat-Notify-${{ steps.version.outputs.version }}.zip
             app/build/appcast.xml
+            remote-app/build/Snapchat-Notify-Remote-${{ steps.version.outputs.version }}.dmg
+            remote-app/build/Snapchat-Notify-Remote-${{ steps.version.outputs.version }}.dmg.sha256
+            remote-app/build/Snapchat-Notify-Remote-${{ steps.version.outputs.version }}.zip
+            remote-app/build/appcast-remote.xml
           if-no-files-found: error
 
       - name: Create the GitHub Release
@@ -125,6 +194,8 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           PUBLISH: ${{ vars.RELEASE_PUBLISH }}
           UPDATE_SIGNED: ${{ steps.appcast.outputs.signed }}
+          REMOTE_ENABLED: ${{ steps.remote.outputs.enabled }}
+          REMOTE_SIGNED: ${{ steps.remote-appcast.outputs.signed }}
         run: |
           DMG="app/build/Snapchat-Notify-$VERSION.dmg"
           SUM=$(cut -d ' ' -f 1 "$DMG.sha256")
@@ -145,6 +216,16 @@ jobs:
             echo
             echo "\`$SUM\`"
             echo
+            if [ "$REMOTE_ENABLED" = "true" ]; then
+              RDMG="remote-app/build/Snapchat-Notify-Remote-$VERSION.dmg"
+              RSUM=$(cut -d ' ' -f 1 "$RDMG.sha256")
+              echo "Also in this release: **Snapchat Notify Remote $VERSION** (\`Snapchat-Notify-Remote-$VERSION.dmg\`), a separate, optional app for another computer on your Tailscale network that runs your own commands when this Mac reports activity. It is not needed to use Snapchat Notify. It is not notarized: if macOS blocks its first launch, use Open Anyway as described above."
+              echo
+              echo "SHA-256 of \`Snapchat-Notify-Remote-$VERSION.dmg\`:"
+              echo
+              echo "\`$RSUM\`"
+              echo
+            fi
             echo "See CHANGELOG.md and the README for details and known limits."
           } > "$RUNNER_TEMP/notes.md"
           DRAFT="--draft"
@@ -154,6 +235,14 @@ jobs:
             set -- "$@" "app/build/Snapchat-Notify-$VERSION.zip" "app/build/appcast.xml"
           else
             echo "::warning::No update archive or appcast attached (SPARKLE_ED_PRIVATE_KEY not set). Installed copies will not see this release as an update."
+          fi
+          if [ "$REMOTE_ENABLED" = "true" ]; then
+            set -- "$@" "$RDMG" "$RDMG.sha256"
+            if [ "$REMOTE_SIGNED" = "true" ]; then
+              set -- "$@" "remote-app/build/Snapchat-Notify-Remote-$VERSION.zip" "remote-app/build/appcast-remote.xml"
+            else
+              echo "::warning::No Remote update archive or appcast-remote.xml attached (SPARKLE_ED_PRIVATE_KEY_REMOTE not set)."
+            fi
           fi
           gh release create "$GITHUB_REF_NAME" "$@" \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Snapchat Notify $VERSION" \
