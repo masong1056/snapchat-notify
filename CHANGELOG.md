@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.1.0
+
+- **Version 1.1.0 (build 2):** First release with the built-in updater, so installed 1.0.0 copies need one manual install of this version. The Sparkle update window now shows this CHANGELOG section as the release notes: `app/make-appcast.sh` embeds the section for the app version (Markdown, escaped safely) in `appcast.xml`, and the new `app/changelog-section.sh` extracts it. The build and the release workflow stop with a clear message if the version has no non-empty section here. Helper unchanged; no runtime update needed.
+
 - **Test data:** Replaced a test UUID that looked like a real ID with an obviously fake one (`55555555-…`) across the Swift and Node tests. Tests only; the app and helper are unchanged. Older commits still contain the old value (history is not rewritten).
 
 - **Chrome updated while running:** When Chrome updates itself on disk while the private Chrome is still running, the app now says so ("Restart Chrome, then try again") instead of the generic "not the expected Chrome executable" error. The runtime update's first health check tolerates that one case because the update restarts Chrome and verifies the new process strictly afterwards; every other check is unchanged and an executable that is not Chrome, or has another profile, is still refused. Swift app only: the helper is unchanged, so no runtime update is needed.
