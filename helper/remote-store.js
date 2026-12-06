@@ -16,6 +16,20 @@ function cleanText(value, max) {
   return result && result.length <= max && !/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(result) ? result : null;
 }
 
+// The nickname the owner typed for a person, made safe to send: no control or direction characters, and at most
+// 64 characters AND 64 bytes (the client rejects longer text), cut on a character boundary. Null when unusable.
+function wireNickname(value) {
+  if (typeof value !== "string") return null;
+  const text = value.trim().normalize("NFC");
+  if (!text || /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(text)) return null;
+  let result = "";
+  for (const char of text) {
+    if (result.length + char.length > 64 || Buffer.byteLength(result + char) > 64) break;
+    result += char;
+  }
+  return result.trim() || null;
+}
+
 class RemoteStore {
   constructor(directory) {
     this.dir = directory;
@@ -252,4 +266,4 @@ class RemoteStore {
   }
 }
 
-module.exports = { RemoteStore, cleanText };
+module.exports = { RemoteStore, cleanText, wireNickname };

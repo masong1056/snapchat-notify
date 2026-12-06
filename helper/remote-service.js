@@ -5,6 +5,8 @@ const path = require("node:path");
 const { Gateway, runtimeId } = require("./remote-gateway");
 const { RemoteStore } = require("./remote-store");
 const { loadConfig } = require("./config");
+const { readNicknames } = require("./contacts");
+const { wireNickname } = require("./remote-store");
 
 function monitorHealth(dataDir) {
   try {
@@ -25,6 +27,23 @@ function configuredTargets(store, home) {
   } catch { return []; }
 }
 
+// Opaque target id -> the nickname the owner gave that person in the app (People page). Read fresh each time, so a
+// renamed person is reported under the new name at once. Never the Snapchat name; people without a nickname are
+// simply absent, and devices then get no label.
+function targetNicknames(store, home, dataDir) {
+  try {
+    const config = loadConfig(path.join(home, "config.json"));
+    const candidates = Array.isArray(config.targets) ? config.targets.map((target) => target.uuid) : config.targetUuid ? [config.targetUuid] : [];
+    const found = readNicknames(path.join(dataDir, "contacts.sqlite"), candidates);
+    const result = new Map();
+    for (const candidate of candidates) {
+      const nickname = wireNickname(found.get(candidate));
+      if (nickname) result.set(store.targetId(candidate), nickname);
+    }
+    return result;
+  } catch { return new Map(); }
+}
+
 // SNAP_REMOTE_TEST_BIND exists so the gateway can be tried without Tailscale. Only loopback is accepted,
 // which is not reachable from the network.
 function testBindAddress(value) {
@@ -37,7 +56,7 @@ async function runService({ home, dataDir, runtimeRoot, log = (line) => console.
   const store = new RemoteStore(path.join(dataDir, "remote"));
   const bind = testBindAddress(env.SNAP_REMOTE_TEST_BIND);
   const gateway = new Gateway({ store, log, runtime: runtimeId(runtimeRoot), health: () => monitorHealth(dataDir),
-    targets: () => configuredTargets(store, home), ...(bind ? { getAddress: () => bind } : {}) });
+    targets: () => configuredTargets(store, home), nicknames: () => targetNicknames(store, home, dataDir), ...(bind ? { getAddress: () => bind } : {}) });
   await gateway.start();
   const stop = () => { gateway.stop().finally(() => process.exit(0)); };
   process.once("SIGTERM", stop);
@@ -45,4 +64,4 @@ async function runService({ home, dataDir, runtimeRoot, log = (line) => console.
   return gateway;
 }
 
-module.exports = { runService, configuredTargets, monitorHealth, testBindAddress };
+module.exports = { runService, configuredTargets, targetNicknames, monitorHealth, testBindAddress };

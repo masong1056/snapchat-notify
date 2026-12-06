@@ -11,7 +11,9 @@ const path = require("node:path");
 const { execFileSync, spawn } = require("node:child_process");
 const { createServerIdentity, fingerprintOfPem, shortFingerprint } = require("../remote-cert");
 const P = require("../remote-protocol");
-const { RemoteStore } = require("../remote-store");
+const { RemoteStore, wireNickname } = require("../remote-store");
+const { targetNicknames } = require("../remote-service");
+const { Contacts } = require("../contacts");
 const { Gateway, tailnetAddress } = require("../remote-gateway");
 const { createPublisher } = require("../remote-publisher");
 const ipc = require("../remote-ipc");
@@ -40,7 +42,7 @@ async function until(check, ms = 5000) {
 
 function request(port, { method = "GET", url = "/v1/hello", headers = {}, body = "" } = {}) {
   return new Promise((resolve, reject) => {
-    const req = https.request({ host: "127.0.0.1", port, method, path: url, rejectUnauthorized: false, headers: {
+    const req = https.request({ host: "127.0.0.1", port, method, path: url, rejectUnauthorized: false, agent: false, headers: {
       ...(body ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(body) } : {}), ...headers } }, (res) => {
       const fingerprint = P.sha256hex(res.socket.getPeerCertificate().raw);
       const protocol = res.socket.getProtocol();
@@ -180,7 +182,8 @@ test("hello is unauthenticated and minimal; unknown routes, queries and bad meth
 });
 
 test("pairing, owner approval, signed requests, SSE delivery and no leaked fields end to end", async (t) => {
-  const ctx = await setup(t);
+  const nicknames = new Map();
+  const ctx = await setup(t, { nicknames: () => nicknames });
   const { session, keys, response } = await ctx.pair();
   assert.equal(response.status, 202);
   assert.equal(response.json().status, "pending");
@@ -206,7 +209,8 @@ test("pairing, owner approval, signed requests, SSE delivery and no leaked field
   await until(() => stream.frames.join("").includes("event: hello"));
   const id = crypto.randomUUID();
   const target = "b".repeat(32);
-  ctx.store.setLabel(target, "Best friend");
+  nicknames.set(target, "Best friend");
+  ctx.store.setLabel(target, "Old label that must be ignored");
   ctx.gateway.ingest({ id, event: "snap", observed_at: "2026-01-01T12:00:00.000Z", target });
   ctx.gateway.ingest({ id: crypto.randomUUID(), event: "typing", observed_at: "2026-01-01T12:00:00.000Z", target });
   ctx.gateway.ingest({ id: crypto.randomUUID(), event: "chat", observed_at: "2026-01-01T12:00:00.000Z", target, title: "Avery" });
@@ -265,6 +269,91 @@ test("a proof made for a different certificate (a man in the middle) does not pa
     clientVersion: "1", proof: P.pairingProof(session.code, "0".repeat(64), keys.publicKey) }) });
   assert.equal(reply.status, 401);
   assert.equal(ctx.store.listPending().length, 0);
+});
+
+test("the label sent to devices is the live nickname; no nickname means no label, and a failing lookup never drops the event", async (t) => {
+  const nicknames = new Map();
+  let broken = false;
+  const ctx = await setup(t, { nicknames: () => { if (broken) throw new Error("contacts exploded"); return nicknames; } });
+  const device = await ctx.pairedDevice();
+  const stream = await ctx.stream(device);
+  await until(() => stream.frames.join("").includes("event: hello"));
+  const target = "a".repeat(32);
+  const send = (event) => ctx.gateway.ingest({ id: crypto.randomUUID(), event, observed_at: "2026-01-01T12:00:00.000Z", target });
+  const delivered = () => stream.frames.join("").split("\n\n").filter((frame) => frame.startsWith("event: event")).map((frame) => JSON.parse(frame.split("data: ")[1]));
+  ctx.store.setLabel(target, "Legacy label");
+
+  send("chat");
+  nicknames.set(target, "Sam");
+  send("snap");
+  nicknames.set(target, "Sammy");
+  send("calling");
+  nicknames.delete(target);
+  send("missed_call");
+  broken = true;
+  send("chat");
+  await until(() => delivered().length === 5);
+  assert.deepEqual(delivered().map((event) => event.target_name), [undefined, "Sam", "Sammy", undefined, undefined]);
+  assert.equal(delivered().every((event) => event.target === target), true, "the opaque id is always sent");
+  assert.equal(stream.frames.join("").includes("Legacy label"), false, "an old stored label is ignored");
+
+  nicknames.set(target, "Sam");
+  broken = false;
+  const { url, headers } = ctx.signed(device);
+  assert.equal((await request(ctx.port, { url, headers })).json().targets[0].label, "Sam");
+  nicknames.delete(target);
+  const second = ctx.signed(device);
+  assert.equal("label" in (await request(ctx.port, { url: second.url, headers: second.headers })).json().targets[0], false);
+});
+
+test("nicknames come only from what the owner typed in People, never the Snapchat name", (t) => {
+  const home = temporary(t);
+  const data = path.join(home, "data");
+  fs.mkdirSync(data);
+  const config = { targets: [
+    { uuid: targetUuid, displayName: "Snapchat Title", confirmed: true, enabled: true },
+    { uuid: "66666666-6666-4666-8666-666666666666", displayName: "Other Title", confirmed: true, enabled: true },
+    { uuid: "77777777-7777-4777-8777-777777777777", displayName: "Third Title", confirmed: true, enabled: true }] };
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify(config));
+  const store = new RemoteStore(path.join(data, "remote"));
+  store.enable();
+  const idOf = (uuid) => store.targetId(uuid);
+  assert.equal(targetNicknames(store, home, data).size, 0, "no contacts file yet");
+
+  const contacts = new Contacts(path.join(data, "contacts.sqlite"));
+  contacts.observe(targetUuid, "Snapchat Title");
+  contacts.observe("66666666-6666-4666-8666-666666666666", "Other Title");
+  contacts.nicknameCurrent("66666666-6666-4666-8666-666666666666", "  Pal ");
+  contacts.close();
+  const first = targetNicknames(store, home, data);
+  assert.equal(first.has(idOf(targetUuid)), false, "an observed Snapchat name is not a nickname");
+  assert.equal(first.get(idOf("66666666-6666-4666-8666-666666666666")), "Pal");
+  assert.equal(first.has(idOf("77777777-7777-4777-8777-777777777777")), false);
+  assert.equal(JSON.stringify([...first]).includes("Snapchat Title"), false);
+
+  const again = new Contacts(path.join(data, "contacts.sqlite"));
+  again.nicknameCurrent(targetUuid, "Avery nickname");
+  again.nicknameCurrent("66666666-6666-4666-8666-666666666666", "Pal 2");
+  again.close();
+  const second = targetNicknames(store, home, data);
+  assert.equal(second.get(idOf(targetUuid)), "Avery nickname", "a nickname added later is picked up without a restart");
+  assert.equal(second.get(idOf("66666666-6666-4666-8666-666666666666")), "Pal 2", "an edited nickname is picked up");
+});
+
+test("a nickname is made safe for the wire: control characters refused, cut to 64 characters and 64 bytes", () => {
+  assert.equal(wireNickname("  Sam "), "Sam");
+  assert.equal(wireNickname("a\nb"), null);
+  assert.equal(wireNickname("a\u202eb"), null);
+  assert.equal(wireNickname(""), null);
+  assert.equal(wireNickname("   "), null);
+  assert.equal(wireNickname(undefined), null);
+  assert.equal(wireNickname("x".repeat(100)), "x".repeat(64));
+  const emoji = wireNickname("😀".repeat(40));
+  assert.ok(Buffer.byteLength(emoji) <= 64 && emoji.length <= 64);
+  assert.equal(emoji, "😀".repeat(16));
+  const accents = wireNickname("é".repeat(60));
+  assert.ok(Buffer.byteLength(accents) <= 64);
+  assert.equal(accents, "é".repeat(32));
 });
 
 test("signed requests reject replays, stale times, bad signatures, tampered bodies and unknown or removed devices", async (t) => {
@@ -669,10 +758,27 @@ test("the snapshot command gives the Remote Devices screen one JSON document and
   assert.match(on.fingerprint, /^[0-9a-f]{4}( [0-9a-f]{4}){5}$|^[0-9a-f]{4}(-[0-9a-f]{4}){5}$|^[0-9a-f ]{20,}$/);
   assert.equal(on.targets.length, 1);
   assert.match(on.targets[0].id, /^[0-9a-f]{32}$/);
-  assert.equal(on.targets[0].label, null);
+  assert.equal(on.targets[0].nickname, null);
+  assert.equal("label" in on.targets[0], false);
 
-  run("label", on.targets[0].id, "Work friend");
-  assert.equal(snapshot().targets[0].label, "Work friend");
+  fs.mkdirSync(path.join(home, "data"), { recursive: true });
+  const contacts = new Contacts(path.join(home, "data", "contacts.sqlite"));
+  contacts.observe(targetUuid, "Avery");
+  assert.equal(snapshot().targets[0].nickname, null, "the Snapchat name is never used");
+  contacts.nicknameCurrent(targetUuid, "Work friend");
+  assert.equal(snapshot().targets[0].nickname, "Work friend");
+  contacts.nicknameCurrent(targetUuid, "Work pal");
+  assert.equal(snapshot().targets[0].nickname, "Work pal", "a renamed person follows at once");
+  assert.match(run("targets"), /nickname sent: Work pal/);
+  contacts.close();
+
+  const store = new RemoteStore(path.join(home, "data", "remote"));
+  store.setLabel(on.targets[0].id, "Old label");
+  assert.match(run("label", on.targets[0].id, "New label"), /no longer set here/);
+  assert.equal(store.stateOrOff().labels[on.targets[0].id], "Old label", "the retired command does not save");
+  assert.match(run("label", on.targets[0].id), /Old label removed/);
+  assert.equal(store.stateOrOff().labels[on.targets[0].id], undefined);
+  assert.equal(JSON.stringify(snapshot()).includes("Old label"), false);
 
   const code = run("pair-start").match(/Pairing code: ([A-Z0-9]{4}-[A-Z0-9]{4})/)[1];
   const paired = snapshot().pairing;

@@ -6,11 +6,11 @@ const os = require("node:os");
 const { RemoteStore } = require("./remote-store");
 const { manageRemoteAgent } = require("./remote-agent");
 const { tailnetAddress } = require("./remote-gateway");
-const { runService, configuredTargets } = require("./remote-service");
+const { runService, configuredTargets, targetNicknames } = require("./remote-service");
 const { shortFingerprint } = require("./remote-cert");
 const { DEFAULT_PORT, LIMITS, displayCode } = require("./remote-protocol");
 
-const SUBCOMMANDS = "remote enable [--port N] | disable | status | snapshot | pair-start | pair-cancel | pending | approve <id> | deny <id> | devices | forget <id> | targets | label <target-id> [text] | install-agent | uninstall-agent | agent-status | serve";
+const SUBCOMMANDS = "remote enable [--port N] | disable | status | snapshot | pair-start | pair-cancel | pending | approve <id> | deny <id> | devices | forget <id> | targets | label <target-id> (retired) | install-agent | uninstall-agent | agent-status | serve";
 
 // Remote administration for the owner. Output goes to the owner's own terminal; the gateway process
 // (`serve`) prints nothing sensitive because its output is written to a local log file.
@@ -59,8 +59,9 @@ async function remoteCommand(args, { storage, codeRoot, env = process.env, print
       const { loadConfig } = require("./config");
       const config = loadConfig(path.join(storage.home, "config.json"));
       const names = new Map((config.targets || []).map((target) => [store.targetId(target.uuid), target.displayName]));
+      const nicknames = targetNicknames(store, storage.home, storage.data);
       targets = configuredTargets(store, storage.home).map((item) => ({
-        id: item.id, enabled: Boolean(item.enabled), label: state.labels[item.id] ?? null, local_name: names.get(item.id) ?? null }));
+        id: item.id, enabled: Boolean(item.enabled), nickname: nicknames.get(item.id) ?? null, local_name: names.get(item.id) ?? null }));
     }
     print(JSON.stringify({
       version: 1,
@@ -128,12 +129,18 @@ async function remoteCommand(args, { storage, codeRoot, env = process.env, print
     const { loadConfig } = require("./config");
     const config = loadConfig(path.join(storage.home, "config.json"));
     const names = new Map((config.targets || []).map((target) => [store.targetId(target.uuid), target.displayName]));
+    const nicknames = targetNicknames(store, storage.home, storage.data);
     for (const item of configuredTargets(store, storage.home)) {
-      print(`${item.id}  ${item.enabled ? "active" : "inactive"}  label: ${state.labels[item.id] ?? "(none)"}  [local name: ${names.get(item.id) || "n/a"}]`);
+      print(`${item.id}  ${item.enabled ? "active" : "inactive"}  nickname sent: ${nicknames.get(item.id) ?? "(none)"}  [local name: ${names.get(item.id) || "n/a"}]`);
     }
   } else if (action === "label" && rest.length >= 1) {
-    store.setLabel(rest[0], rest.length > 1 ? rest.slice(1).join(" ") : null);
-    print(rest.length > 1 ? "Label saved. Only this label, never the Snapchat name, is sent to devices." : "Label removed.");
+    // Retired: devices now get the nickname set in the app's People page. Only removal of an old label still works.
+    if (rest.length === 1) {
+      store.setLabel(rest[0], null);
+      print("Old label removed. Devices are told the nickname you give the person in the app's People page.");
+    } else {
+      print("Labels are no longer set here and nothing was changed. Devices are told the nickname you give the person in the app's People page (or no name if there is none).");
+    }
   } else if (["install-agent", "uninstall-agent", "agent-status"].includes(action) && rest.length === 0) {
     manageRemoteAgent({ "install-agent": "install", "uninstall-agent": "uninstall", "agent-status": "status" }[action], {
       home: os.homedir(), repo: path.dirname(codeRoot), node: process.execPath, uid: process.getuid(),

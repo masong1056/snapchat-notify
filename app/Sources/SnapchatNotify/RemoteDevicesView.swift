@@ -53,7 +53,6 @@ struct RemoteDevicesView: View {
     @State private var confirmEnable = false
     @State private var forgetDevice: RemoteSnapshot.Device?
     @State private var forgetAll = false
-    @State private var labels: [String: String] = [:]
     @State private var now = Date()
     private let tick = Timer.publish(every: 1, on: .main, in: .common).autoconnect()
 
@@ -225,27 +224,18 @@ struct RemoteDevicesView: View {
         AppSurface {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Who devices are told about").font(.headline)
-                Text("Devices only get the label you choose here (for example “Work friend”), never the Snapchat name. Without a label a device just sees an anonymous ID.")
+                Text("Devices are told the nickname you gave each person on the People page (for example “Work friend”), never the Snapchat name. Change the nickname there and devices follow. Without a nickname a device just sees an anonymous ID.")
                     .foregroundStyle(.secondary)
                 if snapshot.targets.isEmpty { Text("No watched people are set up yet.").foregroundStyle(.secondary) }
                 ForEach(snapshot.targets) { target in
                     VStack(alignment: .leading, spacing: 6) {
                         Text(target.localName ?? "Watched person").font(.headline)
                         if !target.enabled { Text("Not being watched right now, so nothing is sent.").foregroundStyle(.secondary) }
-                        HStack {
-                            TextField("Label sent to devices", text: Binding(
-                                get: { labels[target.id] ?? target.label ?? "" },
-                                set: { labels[target.id] = String($0.prefix(64)) }))
-                                .textFieldStyle(.roundedBorder)
-                            Button("Save label") {
-                                let value = labels[target.id] ?? target.label ?? ""
-                                Task {
-                                    await model.perform(success: "Label saved.") { try $0.setLabel(target: target.id, label: value) }
-                                    labels[target.id] = nil
-                                }
-                            }
-                            .buttonStyle(VioletButtonStyle())
-                            .disabled(blocked || model.working || (labels[target.id] ?? target.label ?? "") == (target.label ?? ""))
+                        if let nickname = target.nickname {
+                            LabeledContent("Sent to devices as") { Text(nickname) }
+                        } else {
+                            Text("No nickname set, so devices see only an anonymous ID. Give this person a nickname on the People page.")
+                                .foregroundStyle(.secondary)
                         }
                     }
                 }
