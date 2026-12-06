@@ -30,6 +30,10 @@ Migration, runtime updates and configuration changes retain private backups that
 
 Besides its own folder, the app leaves a few things elsewhere; the README's [Where files live](../README.md#where-files-live) table is the maintained list (the two LaunchAgent files, the app's preferences, short-lived temporary files, Chrome and macOS caches, and an optional settings export you choose to save). The location and contents of Chrome and system caches have not been audited. **Remove Snapchat Notify data** deletes the app's own folder, its two LaunchAgents and its preferences, and leaves the rest, including any older setup and `~/SnapChrome`. Removing the private Chrome profile signs you out of Snapchat in that browser. Backups and snapshots made by your own tools are not touched.
 
+## Remote gateway (optional, off by default)
+
+If you turn on the Remote preview (command line only in this phase), a separate local process shares a minimal copy of each qualifying event with devices **you** paired over your own Tailscale network: a random event id, the activity type, the time, an opaque per-install target id and an optional label you typed. It never shares the Snapchat name, the person's identifier, message text or any command, and it never listens on the public internet. Its files (device public keys, a self-signed certificate and key, a one-time pairing code while pairing) live in `data/remote/` with owner-only permissions; nothing is logged that could pair or sign in. Turning Remote off, or forgetting a device, takes effect within seconds. Details: [`REMOTE.md`](REMOTE.md).
+
 ## Security posture
 
 - **Debugging port.** The private Chrome exposes Chrome's debugging interface on `127.0.0.1:9222`, reachable only from this Mac. Any program running as your user can use it to control that browser profile, including its Snapchat session. This is an accepted risk; use the app only on a Mac you trust and never expose or forward the port. The helper rejects a browser WebSocket host other than loopback.
