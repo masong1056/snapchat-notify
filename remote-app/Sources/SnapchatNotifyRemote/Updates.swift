@@ -12,7 +12,7 @@ final class AppUpdater: ObservableObject {
     private let controller: SPUStandardUpdaterController?
     private var observers = Set<AnyCancellable>()
 
-    /// A real packaged app with a feed and a real public key. The placeholder key used before release keeps this off.
+    /// A real packaged app with a feed and a real public key. A missing or placeholder key keeps this off.
     nonisolated static var shouldStart: Bool {
         let info = Bundle.main.infoDictionary ?? [:]
         guard Bundle.main.bundleURL.pathExtension == "app", info["SUFeedURL"] is String,

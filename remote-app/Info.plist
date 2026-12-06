@@ -12,10 +12,11 @@
     <key>LSMinimumSystemVersion</key><string>15.0</string>
     <key>NSHighResolutionCapable</key><true/>
     <!-- Sparkle updates, with this app's OWN feed and OWN key (never the Snapchat Notify key).
-         SUPublicEDKey is a placeholder until the release key is generated (see docs/RELEASING.md). While it is not a
-         real key the app keeps updates switched off, and the release workflow refuses to publish this app. -->
+         SUPublicEDKey is the PUBLIC half of the Remote release key (the private half is only the repository secret
+         SPARKLE_ED_PRIVATE_KEY_REMOTE; see docs/RELEASING.md). If it were ever not a valid key the app would keep
+         updates switched off, and the release workflow would refuse to publish this app. -->
     <key>SUFeedURL</key><string>https://github.com/masong1056/snapchat-notify/releases/latest/download/appcast-remote.xml</string>
-    <key>SUPublicEDKey</key><string>PLACEHOLDER-REMOTE-PUBLIC-KEY-NOT-SET</string>
+    <key>SUPublicEDKey</key><string>+U3/N6FSfSkAWGfxphi76BS3cRpIRNIwvlIEZAaB4wA=</string>
     <key>SUEnableAutomaticChecks</key><true/>
     <key>SUAutomaticallyUpdate</key><false/>
     <key>SUAllowsAutomaticUpdates</key><false/>

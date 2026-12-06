@@ -12,7 +12,7 @@ Status: **preview, not released.** Protocol and safety rules are in [`docs/REMOT
 * **Status, Commands, Activity, Settings:** connection state, the commands this Mac will run (with Test, enable/disable, remove), the last runs (time, command name, event kind, result; no message text, names or output), start-at-login, updates, and Forget.
 * **Background listener:** optional, per user. It is a launchd agent named `com.snapchat-notify.remote-client` at `~/Library/LaunchAgents/` that runs the bundled core's `listen`. The app only rewrites or removes that file if its Label and program path are the Remote app's own; at launch it repairs the path if you moved or updated the app. Logs go to `~/Library/Logs/SnapchatNotifyRemote/`.
 * **Menu-bar item** shows the connection state and opens the window.
-* **Updates:** Sparkle with this app's own feed and key. Automatic checks are on, and you are always asked before anything installs. Updates stay **off** until a real public key replaces the placeholder in `Info.plist`. The app is released together with Snapchat Notify (one version, one tag) and the release workflow refuses to ship it while the placeholder is in place; see `docs/RELEASING.md`.
+* **Updates:** Sparkle with this app's own feed and key. Automatic checks are on, and you are always asked before anything installs. Updates are on in a packaged build, using the public key in `Info.plist`; a build without a valid key keeps them off. The app is released together with Snapchat Notify (one version, one tag) and the release workflow refuses to ship it if that key were a placeholder; see `docs/RELEASING.md`.
 
 ## Safety rules kept
 
