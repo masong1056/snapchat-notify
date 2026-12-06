@@ -73,6 +73,24 @@ func (s *Store) Save(config Config) error {
 	return writeAtomic(s.path("config.json"), data)
 }
 
+// ListenerState is what the listener last reported. The macOS app reads it; it holds no names, paths or secrets.
+type ListenerState struct {
+	State     string `json:"state"`
+	Detail    string `json:"detail,omitempty"`
+	UpdatedAt string `json:"updatedAt"`
+}
+
+// WriteListenerState records the listener's latest state (best effort).
+func (s *Store) WriteListenerState(state, detail string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ensure() != nil {
+		return
+	}
+	data, _ := json.Marshal(ListenerState{State: state, Detail: detail, UpdatedAt: time.Now().UTC().Format(time.RFC3339)})
+	_ = writeAtomic(s.path("state.json"), data)
+}
+
 // EnsureKey returns this device's key, creating it on first use. The seed is stored in a 0600 file.
 // (The macOS app can move this into the Keychain later; the file is the cross-platform baseline.)
 func (s *Store) EnsureKey() (ed25519.PrivateKey, error) {

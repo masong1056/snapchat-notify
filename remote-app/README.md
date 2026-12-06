@@ -1,0 +1,45 @@
+# Snapchat Notify Remote for macOS
+
+A small macOS app that listens to your own Snapchat Notify server over Tailscale and runs a Shortcut, program or shell line **on this Mac** when the server reports activity from a person you chose. It is a separate app from Snapchat Notify (its own bundle id, its own DMG and its own update feed) and it wraps the Go listener in [`remote-client/`](../remote-client/README.md).
+
+Status: **preview, not released.** Protocol and safety rules are in [`docs/REMOTE.md`](../docs/REMOTE.md).
+
+## What the app does
+
+* **Setup:** Welcome → Tailscale check → Connect → Choose what to run → Finish. In Connect you type the server's address, the **fingerprint shown on the server's Remote Devices screen** (typed by you, so a look-alike server can't be accepted), the one-time pairing code, and a name for this device. Then the server's owner approves it.
+* **Status, Commands, Activity, Settings:** connection state, the commands this Mac will run (with Test, enable/disable, remove), the last runs (time, command name, event kind, result; no message text, names or output), start-at-login, updates, and Forget.
+* **Background listener:** optional, per user. It is a launchd agent named `com.snapchat-notify.remote-client` at `~/Library/LaunchAgents/` that runs the bundled core's `listen`. The app only rewrites or removes that file if its Label and program path are the Remote app's own; at launch it repairs the path if you moved or updated the app. Logs go to `~/Library/Logs/SnapchatNotifyRemote/`.
+* **Menu-bar item** shows the connection state and opens the window.
+* **Updates:** Sparkle with this app's own feed and key. Automatic checks are on, and you are always asked before anything installs. Updates stay **off** until a real public key replaces the placeholder in `Info.plist`.
+
+## Safety rules kept
+
+* The server never sends command text; only an event kind and a person id. What runs is only what you added here.
+* Commands run without a shell unless you chose "Shell line", and arguments are passed one by one, never joined into a string.
+* The pairing code is a one-time code and is passed to the bundled core as a command argument for the few seconds pairing runs (it also needs the owner's approval, and it expires). No code, key or fingerprint is logged.
+* The device key is a private file (0600 in a 0700 folder) in `~/Library/Application Support/SnapchatNotifyRemote/`. **It is not in the Keychain yet.**
+
+## Build
+
+Needs Xcode (Swift 6) and Go. From the repository root:
+
+```sh
+sh remote-app/make-remote-dmg.sh
+```
+
+This builds the universal Go core (arm64 + amd64, joined with `lipo`), the universal app, signs inside-out (Sparkle helpers, framework, core, app; ad-hoc unless `SIGN_IDENTITY` is set), checks the signature, and writes `remote-app/build/Snapchat-Notify-Remote-<version>.dmg` and its `.sha256`. The app has no icon file on purpose.
+
+## Test
+
+```sh
+swift test --package-path remote-app
+```
+
+For Intel: `swift build --package-path remote-app --build-tests --arch x86_64`, then `arch -x86_64 /usr/bin/xcrun xctest remote-app/.build/out/Products/Debug/RemoteCoreTests.xctest`. One test starts and stops a **real** launchd item and is skipped unless you set `SNR_LIVE_LAUNCHD=1`.
+
+## Not verified yet
+
+* The windows were not looked at on screen (no screen access while building); the app was launched and stayed running, nothing more.
+* Real Tailscale, a real server on another Mac, and live Snapchat events.
+* Gatekeeper's behaviour for the ad-hoc-signed DMG on a Mac that downloaded it.
+* Updates (no key yet), and Windows/Linux.
