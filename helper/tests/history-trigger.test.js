@@ -13,7 +13,7 @@ const { History, sanitized, importJsonl, toCsv } = require("../history");
 const { Triggers } = require("../triggers");
 const { Pipeline } = require("../pipeline");
 
-const uuid = "08a90cb8-21a9-5c6a-ac01-951f7277f002";
+const uuid = "55555555-5555-4555-8555-555555555555";
 const baseConfig = () => validateConfig({ targetUuid: uuid });
 const event = (fields = {}) => ({
   record_type: "event", observed_at: new Date().toISOString(), event_type: "chat",
@@ -45,7 +45,7 @@ test("configuration is backward-compatible, quiet by default and rejects unsafe 
     { targetUuid: uuid, trigger: { script: "relative.sh" } },
     { targetUuid: uuid, trigger: { enabled: true, script: "/tmp/example.sh" } },
     { targetUuid: uuid, confirmedTargetUuid: uuid, trigger: { enabled: true } },
-    { targetUuid: uuid, confirmedTargetUuid: "08a90cb8-21a9-5c6a-ac01-951f7277f003", trigger: { enabled: true, script: "/tmp/example.sh" } },
+    { targetUuid: uuid, confirmedTargetUuid: "66666666-6666-4666-8666-666666666666", trigger: { enabled: true, script: "/tmp/example.sh" } },
     { targetUuid: uuid, history: { retentionDays: 0 } },
     { targetUuid: uuid, monitor: { alerts: { enabled: "yes" } } },
     { targetUuid: uuid, monitor: { gapSeconds: 0 } },
@@ -58,7 +58,7 @@ test("configuration is backward-compatible, quiet by default and rejects unsafe 
 
 test("multiple targets have independent persisted cooldowns without storing their identities", async (t) => {
   const dir = temporary(t);
-  const other = "08a90cb8-21a9-5c6a-ac01-951f7277f003";
+  const other = "66666666-6666-4666-8666-666666666666";
   const config = validateConfig({ targets: [
     { uuid, displayName: "Avery", confirmed: true, enabled: true },
     { uuid: other, displayName: "Blair", confirmed: true, enabled: true }
@@ -86,7 +86,7 @@ test("migrating a legacy cooldown conservatively suppresses each target", (t) =>
   const file = path.join(dir, "state.json");
   fs.writeFileSync(file, JSON.stringify({ nonces: [], lastByType: { chat: Date.now() } }));
   const config = validateConfig({ targets: [
-    { uuid, confirmed: true }, { uuid: "08a90cb8-21a9-5c6a-ac01-951f7277f003", confirmed: true }
+    { uuid, confirmed: true }, { uuid: "66666666-6666-4666-8666-666666666666", confirmed: true }
   ], trigger: { enabled: true, shortcut: "Example", cooldownSeconds: 60 } });
   const statuses = [];
   const watcher = new Triggers(config, file, (item) => statuses.push(item.status));
@@ -106,7 +106,7 @@ test("unconfirmed or detached targets cannot run actions", (t) => {
 
 test("multiple targets send their own Shortcut inputs while scripts receive none", async (t) => {
   const config = validateConfig({ targets: [
-    { uuid, confirmed: true }, { uuid: "08a90cb8-21a9-5c6a-ac01-951f7277f003", confirmed: true }
+    { uuid, confirmed: true }, { uuid: "66666666-6666-4666-8666-666666666666", confirmed: true }
   ], trigger: { enabled: true, dryRun: false, shortcut: "Example", script: "/tmp/example.sh",
     shortcutInputFields: ["sender", "activity"], cooldownSeconds: 30 } });
   const calls = [], callbacks = [], records = [];

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Test data:** Replaced a test UUID that looked like a real ID with an obviously fake one (`55555555-…`) across the Swift and Node tests. Tests only; the app and helper are unchanged. Older commits still contain the old value (history is not rewritten).
 - **Sparkle updates:** The app can now update itself. It adds a "Check for Updates…" menu item and a Settings ▸ Updates card (automatic checks on by default; the app always asks before installing). Updates come from an `appcast.xml` attached to each GitHub Release, verified with an EdDSA signature (public key in `Info.plist`). `app/build-app.sh` embeds `Sparkle.framework` and signs its nested code inside-out. New `app/make-appcast.sh` and release workflow steps build and attach the signed `Snapchat-Notify-<version>.zip` and `appcast.xml` when the `SPARKLE_ED_PRIVATE_KEY` secret exists, and skip them clearly otherwise. Version 1.0.0 has no updater, so the first release with it must be a new version (1.1.0, build number 2 or higher). Helper unchanged; no runtime update needed.
 
 ## 1.0.0

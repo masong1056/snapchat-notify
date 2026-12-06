@@ -3,8 +3,8 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const core = require("../extension/core.js");
 
-const a = "08a90cb8-21a9-5c6a-ac01-951f7277f002";
-const b = "08a90cb8-21a9-5c6a-ac01-951f7277f003";
+const a = "55555555-5555-4555-8555-555555555555";
+const b = "66666666-6666-4666-8666-666666666666";
 const t1 = "2026-01-01T10:00:00.000Z";
 const t2 = "2026-01-01T10:01:00.000Z";
 const t3 = "2026-01-01T10:02:00.000Z";
@@ -137,7 +137,7 @@ test("calling punctuation changes are not separate transitions", async () => {
 });
 
 test("exact ringing markup is parsed without a time element", async () => {
-  const markup = '<div class="ovUsZ"><span class="GQKvA" id="status-08a90cb8-21a9-5c6a-ac01-951f7277f002"><span class="lEeuK"><span class="nonIntl">Calling...</span></span></span></div>';
+  const markup = '<div class="ovUsZ"><span class="GQKvA" id="status-55555555-5555-4555-8555-555555555555"><span class="lEeuK"><span class="nonIntl">Calling...</span></span></span></div>';
   const text = markup.match(/<span class="nonIntl">([^<]+)<\/span>/)[1];
   const fixture = fakeRow({ text });
   const query = fixture.querySelector;

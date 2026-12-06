@@ -16,14 +16,14 @@ test("page hooks report notification attempts and preserve original calls", asyn
     __snapNotifyBinding: (value) => reports.push(JSON.parse(value))
   });
   vm.runInContext(hookSource, context);
-  const notification = vm.runInContext('new Notification("Example", {body: "Sent you a chat", tag: "08a90cb8-21a9-5c6a-ac01-951f7277f002", data: "11111111-1111-4111-8111-111111111111"})', context);
+  const notification = vm.runInContext('new Notification("Example", {body: "Sent you a chat", tag: "55555555-5555-4555-8555-555555555555", data: "11111111-1111-4111-8111-111111111111"})', context);
   assert.equal(notification.title, "Example");
   const registration = new context.ServiceWorkerRegistration();
   const result = await registration.showNotification("Example", { body: "Calling..." });
   assert.equal(result.receiver, registration);
   assert.deepEqual(reports.map((report) => report.hook), ["page-notification", "page-show-notification"]);
-  assert.equal(reports[0].uuids[0], "08a90cb8-21a9-5c6a-ac01-951f7277f002");
-  assert.deepEqual(reports[0].tagUuids, ["08a90cb8-21a9-5c6a-ac01-951f7277f002"]);
+  assert.equal(reports[0].uuids[0], "55555555-5555-4555-8555-555555555555");
+  assert.deepEqual(reports[0].tagUuids, ["55555555-5555-4555-8555-555555555555"]);
   assert.equal(reports[0].uuids.length, 2);
   vm.runInContext(hookSource, context);
   new context.Notification("Example", { body: "Typing..." });

@@ -6,8 +6,8 @@ const os = require("node:os");
 const path = require("node:path");
 const lib = require("../lib");
 
-const uuid = "08a90cb8-21a9-5c6a-ac01-951f7277f002";
-const other = "08a90cb8-21a9-5c6a-ac01-951f7277f003";
+const uuid = "55555555-5555-4555-8555-555555555555";
+const other = "66666666-6666-4666-8666-666666666666";
 const config = { targetUuid: uuid, targetName: "Example Sender" };
 
 test("classifies documented notification bodies without accepting arbitrary text", () => {

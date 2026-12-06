@@ -8,7 +8,7 @@ const { webcrypto } = require("node:crypto");
 const { TextEncoder } = require("node:util");
 const core = require("../extension/core.js");
 
-const uuid = "08a90cb8-21a9-5c6a-ac01-951f7277f002";
+const uuid = "55555555-5555-4555-8555-555555555555";
 const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 test("delivery failure records a gap and rebaselines before further changes", async () => {
