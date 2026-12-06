@@ -2,13 +2,14 @@
 
 This is the cross-platform engine of "Snapchat Notify Remote". It pairs with a Snapchat Notify server over your Tailscale network, listens for activity events, and runs commands **you** configured on this computer. It is listener-only and has no dependencies beyond the Go standard library.
 
-Status: **preview, not released.** The macOS app (SwiftUI shell) comes in a later step and will wrap this core. Nothing here changes the Snapchat Notify app or its detection.
+Status: **preview, not released.** The macOS app ([`remote-app/`](../remote-app/README.md), a SwiftUI shell) wraps this core; Windows and Linux shells come later. Nothing here changes the Snapchat Notify app or its detection.
 
 ## What it does
 
 * `discover`: checks that a server answers on a Tailscale address and shows its fingerprint (no pairing yet).
 * `pair`: sends a one-time pairing code (the proof is bound to the server's certificate fingerprint, so a look-alike server fails) and waits for the owner to approve on the server Mac.
 * `listen`: keeps a signed event stream open, reconnecting with backoff, and runs matching commands.
+* `listen` also writes a small `state.json` (connection state only, no names or secrets) that the macOS app shows.
 * `commands`: add, list, enable, disable, remove, or test commands. Each command is bound to a person label and event types.
 * `forget`: tells the server to forget this device, then deletes the device key and server settings (commands are kept).
 
@@ -24,7 +25,7 @@ Status: **preview, not released.** The macOS app (SwiftUI shell) comes in a late
 
 ## Honest limits
 
-* The device key is stored in a `0600` file in the config folder for now. The macOS app moves it to the Keychain.
+* The device key is stored in a `0600` file in the config folder for now. Moving it to the Keychain (macOS) is not done yet; the file is private to your user.
 * Only tested against the Snapchat Notify Node gateway on loopback (a real gateway process, not a mock) and against local test servers. A real Tailscale network, Windows and Linux machines, and live Snapchat events are **not** tested.
 
 ## Build and test

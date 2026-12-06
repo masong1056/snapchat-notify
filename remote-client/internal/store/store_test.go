@@ -68,3 +68,19 @@ func TestSeenDropsDuplicatesAndStaleEvents(t *testing.T) {
 		t.Fatal("stale, future and unreadable events must be dropped")
 	}
 }
+
+func TestListenerStateIsPrivateAndHoldsOnlyStateText(t *testing.T) {
+	s := &Store{Dir: filepath.Join(t.TempDir(), "data")}
+	s.WriteListenerState("connected", "")
+	s.WriteListenerState("unreachable", "Cannot reach the server.")
+	data, err := os.ReadFile(filepath.Join(s.Dir, "state.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"state":"unreachable"`) || !strings.Contains(string(data), "updatedAt") {
+		t.Fatalf("unexpected state file: %s", data)
+	}
+	if info, _ := os.Stat(filepath.Join(s.Dir, "state.json")); info.Mode().Perm() != 0o600 {
+		t.Fatal("state.json must be 0600")
+	}
+}

@@ -165,6 +165,12 @@ func status(ctx context.Context, a *app.App, args []string, out io.Writer) error
 			result["reachable"] = true
 			result["watcher"] = summary.Watcher.State
 			result["forwarded"] = summary.Forwarded
+			// Only the label you chose on the server and an opaque id; never a Snapchat name.
+			people := []map[string]any{}
+			for _, target := range summary.Targets {
+				people = append(people, map[string]any{"id": target.ID, "label": target.Label, "enabled": target.Enabled})
+			}
+			result["people"] = people
 		}
 	}
 	if *asJSON {

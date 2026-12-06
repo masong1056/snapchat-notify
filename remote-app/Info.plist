@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>SnapchatNotifyRemote</string>
+    <key>CFBundleIdentifier</key><string>com.snapchat-notify.remote-app</string>
+    <key>CFBundleName</key><string>Snapchat Notify Remote</string>
+    <key>CFBundleDisplayName</key><string>Snapchat Notify Remote</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1.1.0</string>
+    <key>CFBundleVersion</key><string>2</string>
+    <key>LSMinimumSystemVersion</key><string>15.0</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <!-- Sparkle updates, with this app's OWN feed and OWN key (never the Snapchat Notify key).
+         SUPublicEDKey is a placeholder until the release key is generated (see docs/RELEASING.md). While it is not a
+         real key the app keeps updates switched off, and the release workflow refuses to publish this app. -->
+    <key>SUFeedURL</key><string>https://github.com/masong1056/snapchat-notify/releases/latest/download/appcast-remote.xml</string>
+    <key>SUPublicEDKey</key><string>PLACEHOLDER-REMOTE-PUBLIC-KEY-NOT-SET</string>
+    <key>SUEnableAutomaticChecks</key><true/>
+    <key>SUAutomaticallyUpdate</key><false/>
+    <key>SUAllowsAutomaticUpdates</key><false/>
+    <key>SUSendProfileInfo</key><false/>
+    <key>SUVerifyUpdateBeforeExtraction</key><true/>
+</dict>
+</plist>

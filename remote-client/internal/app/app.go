@@ -171,7 +171,9 @@ func (a *App) Listen(ctx context.Context, onState func(client.State, string)) er
 	seen := store.NewSeen()
 	activity := &runner.ActivityLog{Path: filepath.Join(a.Store.Dir, "activity.jsonl")}
 	run := runner.New(a.Goos, activity.Write)
+	defer a.Store.WriteListenerState("stopped", "")
 	listener := &client.Listener{ID: id, Jitter: true, OnState: func(state client.State, detail string) {
+		a.Store.WriteListenerState(string(state), detail)
 		if onState != nil {
 			onState(state, detail)
 		}
