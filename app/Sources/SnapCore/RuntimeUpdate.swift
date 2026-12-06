@@ -209,7 +209,10 @@ public struct RuntimeUpdateService {
               preview.targetContactsSchema == approved.targetContactsSchema else {
             throw MigrationError.refused("The contacts schema changed since the preview; review the update again.")
         }
-        try requireHealthy(root)
+        // A Chrome that updated itself on disk while running still has the right profile and port. The update
+        // restarts Chrome, and the check after the restart is strict, so only this one early gate tolerates it.
+        do { try requireHealthy(root) }
+        catch let error as ControlError where error.isChromeUpdatedWhileRunning {}
         let oldConfig = try read(root.appendingPathComponent("helper/config.json"))
         try validateConfig(try client().nodePath(), client().helperDirectory, root.appendingPathComponent("helper/config.json"))
         let fm = FileManager.default
