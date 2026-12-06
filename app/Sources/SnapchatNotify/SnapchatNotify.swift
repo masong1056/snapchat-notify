@@ -866,8 +866,10 @@ final class AppModel: ObservableObject {
             busy = true
             uninstallRunning = true
             uninstallError = nil
+            let remoteCheckout = checkout
             let result: Result<Void, Error> = await Task.detached(priority: .userInitiated) {
                 Result {
+                    if let remoteCheckout { RemoteAdminClient(checkout: remoteCheckout).shutDownForRemoval() }
                     let checks = LiveMigrationChecks()
                     let service = ManagedUninstall(captureProcesses: checks.captureProcesses, verifyStopped: checks.verifyStopped)
                     try service.remove()
@@ -1001,6 +1003,7 @@ struct SnapchatNotifyApp: App {
                 Button("Settings") { model.navigationRequest = .settings }.keyboardShortcut("3", modifiers: .command).disabled(model.guidedSetupActive)
                 Button("Activity") { model.navigationRequest = .history }.keyboardShortcut("4", modifiers: .command).disabled(model.guidedSetupActive)
                 Button("Diagnostics") { model.navigationRequest = .diagnostics }.keyboardShortcut("5", modifiers: .command).disabled(model.guidedSetupActive)
+                Button("Remote Devices") { model.navigationRequest = .remote }.keyboardShortcut("6", modifiers: .command).disabled(model.guidedSetupActive)
             }
         }
         Window("Snapchat Notify Help", id: "help") { HelpView() }
@@ -1357,6 +1360,7 @@ struct MainView: View {
                                         switch selection {
                                         case .history: HistoryView()
                                         case .diagnostics: DiagnosticsView()
+                                        case .remote: RemoteDevicesView()
                                         case .contacts: ContactsView(mode: mode, chooseTarget: { selection = .settings })
                                         default: DashboardView(mode: mode)
                                         }

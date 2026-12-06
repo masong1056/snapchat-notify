@@ -644,3 +644,43 @@ test("the command line enables Remote, pairs and approves a device, delivers an 
     assert.equal(output.includes(secret), false, "gateway output must not contain secrets");
   }
 });
+
+test("the snapshot command gives the Remote Devices screen one JSON document and pair-cancel clears the code", (t) => {
+  const home = temporary(t);
+  fs.writeFileSync(path.join(home, "config.json"), JSON.stringify(
+    { targets: [{ uuid: targetUuid, displayName: "Avery", confirmed: true, enabled: true }] }), { mode: 0o600 });
+  const env = { ...process.env, SNAP_HOME: home, SNAP_REMOTE_TEST_BIND: "127.0.0.1" };
+  const run = (...args) => execFileSync(process.execPath, [cli, "remote", ...args], { env }).toString();
+  const snapshot = () => JSON.parse(run("snapshot"));
+
+  const off = snapshot();
+  assert.equal(off.version, 1);
+  assert.equal(off.enabled, false);
+  assert.equal(off.pairing, null);
+  assert.deepEqual(off.targets, []);
+
+  run("enable", "--port", "47999");
+  const on = snapshot();
+  assert.equal(on.enabled, true);
+  assert.equal(on.port, 47999);
+  assert.match(on.fingerprint, /^[0-9a-f]{4}( [0-9a-f]{4}){5}$|^[0-9a-f]{4}(-[0-9a-f]{4}){5}$|^[0-9a-f ]{20,}$/);
+  assert.equal(on.targets.length, 1);
+  assert.match(on.targets[0].id, /^[0-9a-f]{32}$/);
+  assert.equal(on.targets[0].label, null);
+
+  run("label", on.targets[0].id, "Work friend");
+  assert.equal(snapshot().targets[0].label, "Work friend");
+
+  const code = run("pair-start").match(/Pairing code: ([A-Z0-9]{4}-[A-Z0-9]{4})/)[1];
+  const paired = snapshot().pairing;
+  assert.equal(paired.code, code);
+  assert.ok(Date.parse(paired.expires_at) > Date.now());
+  assert.match(run("pair-cancel"), /No pairing code is active/);
+  assert.equal(snapshot().pairing, null);
+
+  run("disable");
+  const disabled = snapshot();
+  assert.equal(disabled.enabled, false);
+  assert.equal(disabled.pairing, null);
+  assert.equal(JSON.stringify(disabled).includes(targetUuid), false);
+});

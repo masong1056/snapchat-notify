@@ -1,8 +1,8 @@
 # Remote gateway (Phase 1, preview, off by default)
 
-The Remote gateway lets **other devices you own on your own Tailscale network** hear about activity from your confirmed People, so a client on another computer can later react to it. Phase 1 contains only the **server side** and a command-line way to manage it. There is **no client app and no Remote Devices screen yet** (those are Phase 2 and later), so today you can pair and test it only with a hand-made client such as the one in the Node tests.
+The Remote gateway lets **other devices you own on your own Tailscale network** hear about activity from your confirmed People, so a client on another computer can later react to it. Phase 1 contains only the **server side** and a command-line way to manage it. The app now has an **Advanced-mode Remote Devices page** (see below) for turning Remote on and managing devices. The client apps are separate work (the Go core in `remote-client/` and the macOS Remote app); until you have one, you can pair and test only with a hand-made client such as the one in the Node tests.
 
-> **Runtime update needed.** Remote lives in the helper (Node) code, so an existing install gets it only after **Diagnostics → Preview runtime update…** (Advanced mode) in a build that bundles it. The Swift app itself did not change. Nothing in Phase 1 is visible in the app.
+> **Runtime update needed.** Remote lives in the helper (Node) code, so an existing install gets it only after **Diagnostics → Preview runtime update…** (Advanced mode) in a build that bundles it. The Remote Devices page (below) is part of the app, but it can only manage Remote once the runtime includes the `snapshot` and `pair-cancel` commands.
 
 Nothing is sent and nothing listens unless **you** turn it on. Detection, history and Shortcuts behave exactly as before; Remote receives a copy of each qualifying event and any failure in it is swallowed so it can never affect them.
 
@@ -18,6 +18,24 @@ Nothing is sent and nothing listens unless **you** turn it on. Detection, histor
 An event contains only: a random event id, the activity type (`chat`, `snap`, `calling` or `missed_call`), the time it was observed, a **random opaque target id** (derived from the person with a private per-install salt, so it cannot be reversed or matched to anyone) and, optionally, a **label you typed yourself** (`remote label`). Typing indicators are not forwarded.
 
 Never sent: the Snapchat display name or title, the person's identifier, message text, **any command, Shortcut name or script path**, or anything from history. The server does not tell devices what to run; a device only runs what its own owner configured locally.
+
+## The Remote Devices page (Advanced mode)
+
+Switch to **Advanced mode**, then open **Remote Devices** in the sidebar (or press ⌘6). Simple mode never shows it. Remote starts **off**.
+
+- **Allow remote devices:** the master switch. Turning it on asks for confirmation, stores the setting and loads a separate background agent (`com.snapchat-notify.remote`). Turning it off unloads the agent and clears any pairing code.
+- **Status:** says whether the gateway is listening, waiting for a Tailscale address, or has a problem, with the address and the certificate fingerprint a new device should show you.
+- **Add a device:** shows a one-time pairing code with a countdown. It is shown only here and never written to a log. You can cancel it early.
+- **Waiting for your approval:** a device that entered the code appears here; you choose Approve or Deny.
+- **Paired devices:** each device with its last-seen time, and **Forget** (or **Forget all**) to revoke it at once.
+- **Labels:** the text a device sees for each of your confirmed People is a label you choose, never the Snapchat name.
+- **Restart Remote:** reloads the gateway. Use it after a runtime update, because only the two older agents are rewritten by a runtime update; the Remote agent keeps running the helper code it started with until restarted.
+
+The page talks to the helper through two small read-only/limited commands added in this phase: `remote snapshot` (one JSON document with no tokens or keys) and `remote pair-cancel`. It runs the helper with no shell, a 30-second limit and output size limits, and shows only fixed wording for errors, never the helper's own text. **Uninstalling app data** now also stops and removes the Remote agent first.
+
+**Needs a runtime update** for the helper commands; the page itself ships with the app. On an old runtime the page says so instead of failing.
+
+**Not verified yet:** the page has not been checked on a real Mac with Tailscale, and the Remote agent has not been loaded by launchd on a real Mac (tests use a stand-in).
 
 ## Turning it on and testing (manual steps)
 

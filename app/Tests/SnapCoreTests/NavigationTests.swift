@@ -20,7 +20,10 @@ final class NavigationTests: XCTestCase {
         XCTAssertEqual(InterfaceNavigation.landing(.diagnostics, in: .simple), .dashboard)
         XCTAssertEqual(InterfaceNavigation.landing(.settings, in: .simple), .settings)
         XCTAssertEqual(InterfaceNavigation.landing(.history, in: .advanced), .history)
-        XCTAssertEqual(AppSection.allCases.map(\.title), ["Overview", "People", "Settings", "Activity", "Diagnostics"])
+        XCTAssertEqual(InterfaceNavigation.landing(.remote, in: .simple), .dashboard)
+        XCTAssertEqual(InterfaceNavigation.landing(.remote, in: .advanced), .remote)
+        XCTAssertFalse(InterfaceNavigation.sections(for: .simple).contains(.remote))
+        XCTAssertEqual(AppSection.allCases.map(\.title), ["Overview", "People", "Settings", "Activity", "Diagnostics", "Remote Devices"])
         XCTAssertEqual(Set(AppSection.allCases.map(\.symbol)).count, AppSection.allCases.count)
     }
 
