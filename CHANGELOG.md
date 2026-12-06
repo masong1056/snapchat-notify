@@ -4,6 +4,8 @@
 
 - **Chrome updated while running:** When Chrome updates itself on disk while the private Chrome is still running, the app now says so ("Restart Chrome, then try again") instead of the generic "not the expected Chrome executable" error. The runtime update's first health check tolerates that one case because the update restarts Chrome and verifies the new process strictly afterwards; every other check is unchanged and an executable that is not Chrome, or has another profile, is still refused. Swift app only: the helper is unchanged, so no runtime update is needed.
 
+- **DMG plate check:** `app/make-dmg.sh` now also runs the new `app/dmg/check-background.swift`, which samples the 1x and 2x images and fails the build if the white plates behind the icons, the yellow arrow or the backdrop are missing. It also confirms the background inside the finished image is byte-identical to the one built. The app and helper are unchanged.
+
 - **Sparkle updates:** The app can now update itself. It adds a "Check for Updates…" menu item and a Settings ▸ Updates card (automatic checks on by default; the app always asks before installing). Updates come from an `appcast.xml` attached to each GitHub Release, verified with an EdDSA signature (public key in `Info.plist`). `app/build-app.sh` embeds `Sparkle.framework` and signs its nested code inside-out. New `app/make-appcast.sh` and release workflow steps build and attach the signed `Snapchat-Notify-<version>.zip` and `appcast.xml` when the `SPARKLE_ED_PRIVATE_KEY` secret exists, and skip them clearly otherwise. Version 1.0.0 has no updater, so the first release with it must be a new version (1.1.0, build number 2 or higher). Helper unchanged; no runtime update needed.
 
 ## 1.0.0

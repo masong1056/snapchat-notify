@@ -84,6 +84,8 @@ tiffutil -cat "$WORK/background-1x.tiff" "$WORK/background-2x.tiff" -out "$WORK/
 # Finder needs the 2x image to be marked 144 dpi. (-cathidpicheck rewrote it to 72 dpi, which is wrong here.)
 [ "$(tiffutil -info "$WORK/background.tiff" 2>&1 | grep -c 'Resolution: 144, 144')" = "1" ] \
     || { echo "The Retina background is not marked 144 dpi." >&2; exit 1; }
+# Both images must really contain the plates, the arrow and the backdrop.
+swift "$ROOT/dmg/check-background.swift" "$WORK/background.tiff"
 
 # The volume icon is a read-only copy of the app's own icon; the icon files are never modified.
 VOLUME_ICON=""
@@ -102,6 +104,8 @@ hdiutil attach -readonly -nobrowse -noverify -mountpoint "$MOUNT" "$DMG" >/dev/n
 [ -d "$MOUNT/$APP_NAME" ] || { echo "The app is missing from the image." >&2; exit 1; }
 [ -L "$MOUNT/Applications" ] && [ "$(readlink "$MOUNT/Applications")" = "/Applications" ] || { echo "The Applications link is wrong." >&2; exit 1; }
 [ -f "$MOUNT/.DS_Store" ] && [ -f "$MOUNT/.background.tiff" ] || { echo "The window layout is missing." >&2; exit 1; }
+cmp -s "$WORK/background.tiff" "$MOUNT/.background.tiff" || { echo "The background in the image differs from the one built." >&2; exit 1; }
+swift "$ROOT/dmg/check-background.swift" "$MOUNT/.background.tiff"
 codesign --verify --deep --strict "$MOUNT/$APP_NAME"
 cmp -s "$APP/Contents/Resources/runtime/manifest.json" "$MOUNT/$APP_NAME/Contents/Resources/runtime/manifest.json" \
     || { echo "The packaged runtime manifest differs from the built app." >&2; exit 1; }
