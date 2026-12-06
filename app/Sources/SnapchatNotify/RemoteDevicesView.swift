@@ -158,7 +158,7 @@ struct RemoteDevicesView: View {
                     Button("Cancel code") { Task { await model.perform { try $0.cancelPairing() } } }
                         .buttonStyle(VioletButtonStyle()).disabled(blocked || model.working)
                 } else {
-                    Text("Make a one-time code, then enter it in Snapchat Notify Remote on the other computer. The Remote app is available for macOS only for now; Windows and Linux: coming later (not available in 1.2.0).")
+                    Text("Make a one-time code, then enter it in Snapchat Notify Remote on the other computer. The Remote app is available for macOS only for now; Windows and Linux: coming later (not available yet).")
                         .foregroundStyle(.secondary)
                     Button("Show a pairing code") { Task { await model.perform { try $0.startPairing() } } }
                         .buttonStyle(VioletButtonStyle(primary: true))

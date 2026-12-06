@@ -2,7 +2,7 @@
 
 A small macOS app that listens to your own Snapchat Notify server over Tailscale and runs a Shortcut, program or shell line **on this Mac** when the server reports activity from a person you chose. It is a separate app from Snapchat Notify (its own bundle id, its own DMG and its own update feed) and it wraps the Go listener in [`remote-client/`](../remote-client/README.md).
 
-> **Windows and Linux: coming later (not available in 1.2.0).** Snapchat Notify Remote is available for macOS only for now. No date is promised.
+> **Windows and Linux: coming later (not available yet).** Snapchat Notify Remote is available for macOS only for now. No date is promised.
 
 Status: **preview, not released.** Protocol and safety rules are in [`docs/REMOTE.md`](../docs/REMOTE.md).
 

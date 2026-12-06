@@ -235,6 +235,8 @@ jobs:
               echo "\`$RSUM\`"
               echo
             fi
+            echo "Windows and Linux: coming later (not available yet). Snapchat Notify and Snapchat Notify Remote are for macOS only for now. No date is promised."
+            echo
             echo "See CHANGELOG.md and the README for details and known limits."
           } > "$RUNNER_TEMP/notes.md"
           DRAFT="--draft"
