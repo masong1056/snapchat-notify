@@ -6,6 +6,10 @@
 
 - **Remote Devices page (Advanced mode, Remote off by default):** A new sidebar page (⌘6) turns the Remote gateway on or off, shows its status, address and certificate fingerprint, creates a one-time pairing code with a countdown, lists devices waiting for approval (Approve or Deny), lists paired devices (Forget, Forget all) and lets you set the label sent for each person. A "Restart Remote" button reloads the gateway after a runtime update. Uninstalling app data now also stops and removes the Remote agent. The helper gained two commands, `remote snapshot` and `remote pair-cancel`, so **a runtime update is needed** for the page to work on an installed copy; on an old runtime it says so. Detection, history and Shortcuts are unchanged. See [`docs/REMOTE.md`](docs/REMOTE.md).
 
+- **Remote:** `remote disable` now also cancels any active pairing code (it used to leave "Pairing code active: yes"). Helper change; needs a runtime update.
+
+- **Remote client core (preview, Go, not released):** New `remote-client/` folder: a cross-platform, standard-library-only Go engine that pairs with the Remote gateway (pinned certificate, device key, pairing code plus owner approval), listens over a signed event stream with reconnect and backoff, and runs only commands you configured locally (timeouts, cooldown, limits, no server-sent command text). Includes a small CLI and a live test against the real Node gateway on loopback. Also adds `remote-client/spikes/` proving Apple's TLS stack accepts the gateway's hand-built certificate when pinned. No Swift app, helper or release change; no runtime update needed. See [`remote-client/README.md`](remote-client/README.md).
+
 - **Docs:** `docs/RELEASING.md` now warns never to delete `appcast.xml` or the update zip from a published release, and explains how to restore them. Docs only; no app change.
 
 ## 1.1.0
