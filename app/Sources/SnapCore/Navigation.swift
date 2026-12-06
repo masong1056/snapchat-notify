@@ -6,7 +6,7 @@ public enum InterfaceMode: String, CaseIterable {
 }
 
 public enum AppSection: String, CaseIterable, Identifiable {
-    case dashboard, contacts, settings, history, diagnostics
+    case dashboard, contacts, settings, history, diagnostics, remote
     public var id: String { rawValue }
     public var title: String {
         switch self {
@@ -15,6 +15,7 @@ public enum AppSection: String, CaseIterable, Identifiable {
         case .settings: return "Settings"
         case .history: return "Activity"
         case .diagnostics: return "Diagnostics"
+        case .remote: return "Remote Devices"
         }
     }
     public var symbol: String {
@@ -24,6 +25,7 @@ public enum AppSection: String, CaseIterable, Identifiable {
         case .settings: return "slider.horizontal.3"
         case .history: return "clock"
         case .diagnostics: return "stethoscope"
+        case .remote: return "antenna.radiowaves.left.and.right"
         }
     }
 }
