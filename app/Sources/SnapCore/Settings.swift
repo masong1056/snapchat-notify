@@ -18,13 +18,63 @@ public struct WatchedTarget: Equatable, Identifiable {
     }
 }
 
+/// One thing that runs when someone you watch is active: an Apple Shortcut or a script on this Mac.
+/// Actions are set up here, on this Mac. Nothing from Snapchat is ever placed in a command line.
+public struct TriggerAction: Equatable, Identifiable {
+    public enum Kind: String, Equatable { case shortcut, script }
+    public static let maximum = 10
+    public var id: String
+    public var label: String
+    public var enabled: Bool
+    public var kind: Kind
+    public var shortcut: String
+    public var script: String
+    /// Nil follows the main list of activity types.
+    public var eventTypes: [String]?
+    /// The saved person's conversation signal; empty means everyone you watch.
+    public var person: String
+    public var inputFields: [String]
+    public var timeoutSeconds: Int?
+
+    public init(id: String, label: String = "", enabled: Bool = true, kind: Kind, shortcut: String = "", script: String = "",
+                eventTypes: [String]? = nil, person: String = "", inputFields: [String] = [], timeoutSeconds: Int? = nil) {
+        self.id = id; self.label = label; self.enabled = enabled; self.kind = kind; self.shortcut = shortcut
+        self.script = script; self.eventTypes = eventTypes; self.person = person; self.inputFields = inputFields
+        self.timeoutSeconds = timeoutSeconds
+    }
+
+    /// What to call the action when the person left the name empty.
+    public var title: String {
+        let name = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        let detail = kind == .shortcut ? shortcut : (script as NSString).lastPathComponent
+        return detail.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public static func newID(avoiding existing: [TriggerAction]) -> String {
+        var number = 1
+        while existing.contains(where: { $0.id == "a\(number)" }) { number += 1 }
+        return "a\(number)"
+    }
+
+    fileprivate var storedLabel: String {
+        var result = ""
+        for character in title {
+            guard (result + String(character)).utf16.count <= 64 else { break }
+            result.append(character)
+        }
+        return result
+    }
+}
+
 public struct SettingsDraft: Equatable {
     public var triggerEnabled: Bool
     public var triggerDryRun: Bool
     public var eventTypes: [String]
-    public var shortcut: String
-    public var shortcutInputFields: [String]
-    public var script: String
+    public var actions: [TriggerAction] = [] {
+        // Nothing left to run, so automatic actions cannot stay on.
+        didSet { if !actions.contains(where: \.enabled) { triggerEnabled = false } }
+    }
     public var triggerCooldown: String
     public var triggerTimeout: String
     public var gap: String
@@ -36,6 +86,10 @@ public struct SettingsDraft: Equatable {
     public var targetHandle: String? = nil
     public var targetLabel: String? = nil
     public var targets: [WatchedTarget] = []
+
+    /// The Shortcut chosen during first-time setup (the action named "shortcut").
+    public var primaryShortcut: String { actions.first { $0.id == "shortcut" }?.shortcut ?? "" }
+    public var hasScriptAction: Bool { actions.contains { $0.kind == .script } }
 }
 
 public struct SettingChange {
@@ -46,9 +100,11 @@ public struct SettingChange {
 
 public enum ShortcutAction {
     public static func select(_ name: String, in draft: inout SettingsDraft) {
-        draft.shortcut = name
-        draft.script = ""
-        draft.triggerEnabled = !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var actions = draft.actions.filter { $0.id != "shortcut" && $0.id != "script" }
+        if !trimmed.isEmpty { actions.insert(TriggerAction(id: "shortcut", kind: .shortcut, shortcut: name), at: 0) }
+        draft.actions = actions
+        draft.triggerEnabled = !trimmed.isEmpty
         draft.triggerDryRun = false
     }
 }
@@ -59,7 +115,7 @@ public enum GuidedSetupShortcut {
         guard !name.isEmpty else { throw SettingsError.invalid("Enter a Shortcut name.") }
         var draft = document.initial
         if freshSetup {
-            guard draft.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard !draft.hasScriptAction else {
                 throw SettingsError.invalid("An existing script needs review in Settings.")
             }
         }
@@ -128,13 +184,24 @@ public struct ConfigDocument {
             guard let array = input as? [String] else { throw SettingsError.invalid("Shortcut input fields are invalid.") }
             inputFields = array
         } else { inputFields = [] }
+        let actions: [TriggerAction]
+        if let stored = trigger["actions"] {
+            actions = try Self.parseActions(stored)
+        } else {
+            // Older settings had one Shortcut and one script; they become two actions for everyone.
+            var migrated: [TriggerAction] = []
+            let shortcut = try textValue(trigger["shortcut"])
+            let script = try textValue(trigger["script"])
+            if !shortcut.isEmpty { migrated.append(TriggerAction(id: "shortcut", kind: .shortcut, shortcut: shortcut, inputFields: inputFields)) }
+            if !script.isEmpty { migrated.append(TriggerAction(id: "script", kind: .script, script: script)) }
+            actions = migrated
+        }
         self.root = json
         self.original = data
         var initial = SettingsDraft(
             triggerEnabled: try boolValue(trigger["enabled"], false),
             triggerDryRun: try boolValue(trigger["dryRun"], true),
-            eventTypes: types, shortcut: try textValue(trigger["shortcut"]), shortcutInputFields: inputFields,
-            script: try textValue(trigger["script"]),
+            eventTypes: types, actions: actions,
             triggerCooldown: try integerString(trigger["cooldownSeconds"], 30),
             triggerTimeout: try integerString(trigger["timeoutSeconds"], 30),
             gap: try integerString(monitor["gapSeconds"], 120),
@@ -162,6 +229,35 @@ public struct ConfigDocument {
         self.initial = initial
     }
 
+    private static func parseActions(_ value: Any) throws -> [TriggerAction] {
+        let bad = SettingsError.invalid("The saved actions are invalid. Update the backend before saving.")
+        guard let entries = value as? [[String: Any]] else { throw bad }
+        let keys: Set<String> = ["id", "label", "enabled", "kind", "shortcut", "script", "eventTypes", "person", "inputFields", "timeoutSeconds"]
+        return try entries.map { entry in
+            guard Set(entry.keys).isSubset(of: keys), let id = entry["id"] as? String,
+                  let kindText = entry["kind"] as? String, let kind = TriggerAction.Kind(rawValue: kindText) else { throw bad }
+            var types: [String]? = nil
+            if let raw = entry["eventTypes"] {
+                guard let array = raw as? [String] else { throw bad }
+                types = array
+            }
+            var fields: [String] = []
+            if let raw = entry["inputFields"] {
+                guard let array = raw as? [String] else { throw bad }
+                fields = array
+            }
+            var timeout: Int? = nil
+            if let raw = entry["timeoutSeconds"] {
+                guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID() else { throw bad }
+                timeout = number.intValue
+            }
+            return TriggerAction(id: id, label: try textValue(entry["label"]), enabled: try boolValue(entry["enabled"], true),
+                                 kind: kind, shortcut: try textValue(entry["shortcut"]), script: try textValue(entry["script"]),
+                                 eventTypes: types, person: try textValue(entry["person"]).lowercased(),
+                                 inputFields: fields, timeoutSeconds: timeout)
+        }
+    }
+
     public func validate(_ draft: SettingsDraft) throws {
         func number(_ string: String, _ range: ClosedRange<Int>, _ label: String) throws {
             guard let value = Int(string), String(value) == string, range.contains(value) else {
@@ -177,17 +273,13 @@ public struct ConfigDocument {
               draft.eventTypes.allSatisfy({ eventOptions.contains($0) }) else {
             throw SettingsError.invalid("Trigger event types are invalid.")
         }
-        guard Set(draft.shortcutInputFields).count == draft.shortcutInputFields.count,
-              draft.shortcutInputFields.allSatisfy({ shortcutInputOptions.contains($0) }) else {
-            throw SettingsError.invalid("Shortcut input fields are invalid.")
-        }
-        for (text, max) in [(draft.shortcut, 256), (draft.script, 4096)] {
-            guard text.utf16.count <= max, !text.contains(where: { $0 == "\0" || $0 == "\n" || $0 == "\r" }) else {
-                throw SettingsError.invalid("Shortcut or script contains invalid text.")
+        try validateActions(draft)
+        if draft.actions == initial.actions, let stored = (root["trigger"] as? [String: Any])?["shortcutInputFields"] as? [String] {
+            // Older input details are kept as they are, but must still be valid.
+            guard Set(stored).count == stored.count, stored.allSatisfy({ shortcutInputOptions.contains($0) }) else {
+                throw SettingsError.invalid("Shortcut input fields are invalid.")
             }
         }
-        let script = draft.script.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard script.isEmpty || script.hasPrefix("/") else { throw SettingsError.invalid("Script path must be absolute.") }
         if let target = draft.newTarget {
             guard target.range(of: #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"#,
                                options: .regularExpression) != nil else { throw SettingsError.invalid("Target must be a UUID.") }
@@ -239,7 +331,7 @@ public struct ConfigDocument {
         let monitor = try dictionary(root["monitor"])
         let alerts = try dictionary(monitor["alerts"])
         try allowed(history, ["targetOnly", "eventTypes", "retentionDays", "jsonlAll"])
-        try allowed(trigger, ["enabled", "dryRun", "eventTypes", "cooldownSeconds", "timeoutSeconds", "shortcut", "script", "shortcutInputFields"])
+        try allowed(trigger, ["enabled", "dryRun", "eventTypes", "cooldownSeconds", "timeoutSeconds", "shortcut", "script", "shortcutInputFields", "actions"])
         try allowed(monitor, ["gapSeconds", "alerts"])
         try allowed(alerts, ["enabled", "dryRun", "cooldownSeconds", "timeoutSeconds"])
         _ = try boolValue(history["targetOnly"], true)
@@ -262,13 +354,59 @@ public struct ConfigDocument {
             throw SettingsError.invalid("Configured target is invalid.")
         }
         if draft.triggerEnabled {
-            guard !draft.shortcut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !script.isEmpty else {
-                throw SettingsError.invalid("Choose a Shortcut before turning on automatic actions.")
+            guard draft.actions.contains(where: \.enabled) else {
+                throw SettingsError.invalid("Add an action before turning on automatic actions.")
             }
             if !changingTargets {
                 guard draft.targetHandle != nil || (!selected.isEmpty && selected.lowercased() == selectedConfirmed.lowercased()) else {
                     throw SettingsError.invalid("Confirm a person in People before turning on actions in this older setup.")
                 }
+            }
+        }
+    }
+
+    private func validateActions(_ draft: SettingsDraft) throws {
+        let bad = { (message: String) in SettingsError.invalid(message) }
+        guard draft.actions.count <= TriggerAction.maximum else { throw bad("Use up to \(TriggerAction.maximum) actions.") }
+        let known = Set(draft.targets.map { $0.uuid.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty } + [(root["targetUuid"] as? String ?? "").lowercased(), (draft.newTarget ?? "").lowercased()].filter { !$0.isEmpty })
+        var ids = Set<String>()
+        for action in draft.actions {
+            guard action.id.range(of: "^[a-z0-9][a-z0-9-]{0,31}$", options: .regularExpression) != nil, ids.insert(action.id).inserted else {
+                throw bad("An action has an invalid or repeated name.")
+            }
+            for text in [action.label, action.shortcut, action.script] {
+                guard !text.contains(where: { $0 == "\0" || $0 == "\n" || $0 == "\r" }) else {
+                    throw bad("An action contains invalid text.")
+                }
+            }
+            guard !action.storedLabel.isEmpty, action.label.utf16.count <= 64 else { throw bad("Give each action a short name (up to 64 characters).") }
+            let shortcut = action.shortcut.trimmingCharacters(in: .whitespacesAndNewlines)
+            let script = action.script.trimmingCharacters(in: .whitespacesAndNewlines)
+            switch action.kind {
+            case .shortcut:
+                guard !shortcut.isEmpty, script.isEmpty, action.shortcut.utf16.count <= 256 else { throw bad("Choose a Shortcut for each Shortcut action.") }
+            case .script:
+                guard !script.isEmpty, shortcut.isEmpty, action.script.utf16.count <= 4096 else { throw bad("Choose a script file for each script action.") }
+                guard script.hasPrefix("/") else { throw bad("Script path must be absolute.") }
+            }
+            if let types = action.eventTypes {
+                guard !types.isEmpty, Set(types).count == types.count, types.allSatisfy({ eventOptions.contains($0) }) else {
+                    throw bad("An action has invalid activity types.")
+                }
+            }
+            if !action.person.isEmpty {
+                guard action.person.range(of: #"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"#, options: .regularExpression) != nil,
+                      known.contains(action.person) else {
+                    throw bad("An action is set for a person who is no longer in your list. Change the action or add the person back.")
+                }
+            }
+            let allowedFields = action.kind == .script ? ["sender"] : shortcutInputOptions
+            guard Set(action.inputFields).count == action.inputFields.count, action.inputFields.allSatisfy(allowedFields.contains) else {
+                throw bad("Action input details are invalid.")
+            }
+            if let timeout = action.timeoutSeconds {
+                guard (1...3600).contains(timeout) else { throw bad("An action time limit must be from 1 to 3600 seconds.") }
             }
         }
     }
@@ -288,12 +426,7 @@ public struct ConfigDocument {
         add("Trigger enabled", initial.triggerEnabled, draft.triggerEnabled, flag)
         add("Trigger dry run", initial.triggerDryRun, draft.triggerDryRun, flag)
         add("Trigger event types", initial.eventTypes, draft.eventTypes, { $0.joined(separator: ", ") })
-        add("Shortcut", initial.shortcut, draft.shortcut, text)
-        add("Shortcut input", initial.shortcutInputFields, draft.shortcutInputFields, {
-            let labels = ["sender": "Sender name", "activity": "Type of activity", "time": "Time"]
-            return $0.isEmpty ? "Off" : $0.map { labels[$0] ?? $0 }.joined(separator: ", ")
-        })
-        add("Script", initial.script, draft.script, text)
+        add("Actions", initial.actions, draft.actions, { Self.summary($0) })
         add("Trigger cooldown", initial.triggerCooldown, draft.triggerCooldown, text)
         add("Trigger timeout", initial.triggerTimeout, draft.triggerTimeout, text)
         add("Gap threshold", initial.gap, draft.gap, text)
@@ -318,6 +451,20 @@ public struct ConfigDocument {
         return result
     }
 
+    /// Names and kinds only: script paths and Shortcut names stay out of review text and exports.
+    static func summary(_ actions: [TriggerAction]) -> String {
+        if actions.isEmpty { return "None" }
+        let labels = ["sender": "sender", "activity": "activity", "time": "time"]
+        return actions.map { action in
+            var parts = [action.kind == .shortcut ? "Shortcut" : "Script", action.enabled ? "on" : "off"]
+            parts.append(action.person.isEmpty ? "everyone" : "one person")
+            if let types = action.eventTypes { parts.append(types.joined(separator: "/")) }
+            if !action.inputFields.isEmpty { parts.append("sends " + action.inputFields.map { labels[$0] ?? $0 }.joined(separator: "+")) }
+            if let timeout = action.timeoutSeconds { parts.append("\(timeout)s limit") }
+            return "\(action.title.isEmpty ? "(unnamed)" : action.title) (\(parts.joined(separator: ", ")))"
+        }.joined(separator: "; ")
+    }
+
     public func encoded(_ draft: SettingsDraft) throws -> Data {
         try validate(draft)
         var updated = root
@@ -330,9 +477,21 @@ public struct ConfigDocument {
         set("enabled", initial.triggerEnabled, draft.triggerEnabled, in: &trigger, value: draft.triggerEnabled)
         set("dryRun", initial.triggerDryRun, draft.triggerDryRun, in: &trigger, value: draft.triggerDryRun)
         set("eventTypes", initial.eventTypes, draft.eventTypes, in: &trigger, value: draft.eventTypes)
-        set("shortcut", initial.shortcut, draft.shortcut, in: &trigger, value: draft.shortcut)
-        set("shortcutInputFields", initial.shortcutInputFields, draft.shortcutInputFields, in: &trigger, value: draft.shortcutInputFields)
-        set("script", initial.script, draft.script, in: &trigger, value: draft.script)
+        if initial.actions != draft.actions {
+            // Actions replace the older single Shortcut and script fields completely.
+            trigger.removeValue(forKey: "shortcut")
+            trigger.removeValue(forKey: "script")
+            trigger.removeValue(forKey: "shortcutInputFields")
+            trigger["actions"] = draft.actions.map { action -> [String: Any] in
+                var entry: [String: Any] = ["id": action.id, "label": action.storedLabel, "enabled": action.enabled, "kind": action.kind.rawValue]
+                if action.kind == .shortcut { entry["shortcut"] = action.shortcut } else { entry["script"] = action.script }
+                if let types = action.eventTypes { entry["eventTypes"] = types }
+                if !action.person.isEmpty { entry["person"] = action.person }
+                if !action.inputFields.isEmpty { entry["inputFields"] = action.inputFields }
+                if let timeout = action.timeoutSeconds { entry["timeoutSeconds"] = timeout }
+                return entry
+            }
+        }
         set("cooldownSeconds", initial.triggerCooldown, draft.triggerCooldown, in: &trigger, value: Int(draft.triggerCooldown)!)
         set("timeoutSeconds", initial.triggerTimeout, draft.triggerTimeout, in: &trigger, value: Int(draft.triggerTimeout)!)
         set("gapSeconds", initial.gap, draft.gap, in: &monitor, value: Int(draft.gap)!)
@@ -341,8 +500,7 @@ public struct ConfigDocument {
         set("cooldownSeconds", initial.alertsCooldown, draft.alertsCooldown, in: &alerts, value: Int(draft.alertsCooldown)!)
         set("timeoutSeconds", initial.alertsTimeout, draft.alertsTimeout, in: &alerts, value: Int(draft.alertsTimeout)!)
         if initial.triggerEnabled != draft.triggerEnabled || initial.triggerDryRun != draft.triggerDryRun ||
-            initial.eventTypes != draft.eventTypes || initial.shortcut != draft.shortcut ||
-            initial.shortcutInputFields != draft.shortcutInputFields || initial.script != draft.script ||
+            initial.eventTypes != draft.eventTypes || initial.actions != draft.actions ||
             initial.triggerCooldown != draft.triggerCooldown || initial.triggerTimeout != draft.triggerTimeout { updated["trigger"] = trigger }
         if initial.alertsEnabled != draft.alertsEnabled || initial.alertsDryRun != draft.alertsDryRun ||
             initial.alertsCooldown != draft.alertsCooldown || initial.alertsTimeout != draft.alertsTimeout { monitor["alerts"] = alerts }

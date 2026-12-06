@@ -33,7 +33,7 @@ Closing the window does not stop monitoring: the two background services are sep
 Open **People**.
 
 - **Nickname** a person, or choose **Find people** for 10 minutes, 1 hour or 24 hours to list conversations the app sees while it runs. Finding expires even if the app closes and can be stopped early. It can miss notifications.
-- **Select** up to 10 people. All selected people share the same Shortcut and activity filters; there are no per-person actions. A notification that matches more than one watched person is ambiguous and does not run anything.
+- **Select** up to 10 people. Each action can run for everyone you watch or for one saved person. A notification that matches more than one watched person is ambiguous and does not run anything.
 - Matching uses titles and conversation signals (UUID candidates). These are **not verified identities**, and group chats can be ambiguous.
 - **Advanced only: Add UUID candidate…** lets you enter a conversation signal by hand. The person appears in the list and in the Overview right away as "Unnamed person N" (or the optional name you typed), marked as not seen yet. A real name only appears once activity from that conversation is seen while finding people is on; the app never invents one. This still goes through review and apply like any other change.
 - **Forget** and **Forget all** delete saved names and observations. See [privacy](PRIVACY.md) for retention.
@@ -42,20 +42,25 @@ Open **People**.
 
 Changes are reviewed and then **applied**. Applying checks the configuration, keeps one private backup, restarts the watcher (activity can be missed meanwhile) and rolls back on failure. If the settings file changed elsewhere, the app asks you to reload rather than overwrite it.
 
-- **Watched people** and **Your Shortcut**.
-- **Automatic actions** is the switch that lets the app run your Shortcut for real when matching activity is detected. It turns on when you choose a Shortcut and stays off if you skipped one. There is no test or "dry run" mode in the app, so try your Shortcut in the Shortcuts app first.
+- **Watched people** and **Actions**.
+- **Automatic actions** is the switch that lets the app run your actions for real when matching activity is detected. It turns on when you add an action and stays off if you skipped it. There is no test or "dry run" mode in the app, so try your Shortcut or script first.
 - **Activity to watch**: Chat, Snap, Calling, Missed call.
-- **Shortcut input**: optional details passed to your Shortcut (see below).
-- **Advanced only**: cooldown and timeout for the Shortcut, and the gap threshold. Defaults are in the [README](../README.md#settings).
+- **Advanced only**: cooldown (shared) and timeout (each action can set its own), and the gap threshold. Defaults are in the [README](../README.md#settings).
 - **Remove Snapchat Notify data**: see [Uninstall](#8-uninstall).
 
-Older setups can still carry a script path or a test-mode switch in their configuration. The app no longer shows them; an existing script keeps being used until you choose a Shortcut, which replaces it, and the app warns without printing the path if such a script is writable by others. Alerts for gaps still exist internally; they have no screen.
+Older setups can still carry a test-mode switch, which the app no longer shows. An older single Shortcut and/or script appears as ordinary actions for everyone and keeps working until you change the actions. Alerts for gaps still exist internally; they have no screen.
+
+### Actions: Shortcuts and scripts
+
+**Actions** are the things that run when matching activity is detected: each is an Apple Shortcut or a script file on this Mac. You can add up to 10. For each one you choose a name, what to run, who it runs for (everyone you watch, or one saved person), which activity types trigger it (or follow the main list), which details it receives, and, in Advanced, its own time limit. Every matching action runs for an event. Use **Add Shortcut** or **Add script**, then **Edit** to set it up; **Remove** deletes it. Turn an action off with its switch to keep it without running it. Up to 10 actions; two actions for the same person both run.
+
+**Scripts.** Choose a script file on this Mac. It is run directly (no shell, no arguments), only if you own it, it is marked as runnable, and other users cannot change it or its folder; otherwise the action is skipped and shown as a failure in Activity. It gets only a few safe environment variables plus, if you opt in, the sender name as `SNAP_SENDER`. Message text is never included and script paths are never logged or exported. It runs with your own permissions, so only use scripts you trust.
 
 ### Choosing and using a Shortcut
 
 Pick from the list the app reads from the Shortcuts app. If it cannot read the list, type the exact name. Shortcut names are never written to logs or exported settings. The app cannot verify that a Shortcut will run, and a Shortcut that needs approval or interaction may not complete unattended.
 
-**Shortcut input is off by default.** If you turn it on in Settings you can pass the sender title, the activity type and the time as JSON text; message text is never sent. In Shortcuts, accept text input, add **Get Dictionary from Input**, then **Get Dictionary Value** with the key `sender`, `activity` or `time`. A sender can be missing, so handle that case. This input flow has not been verified end to end on macOS 15.
+**Shortcut input is off by default.** If you turn it on for an action you can pass the sender title, the activity type and the time as JSON text; message text is never sent. In Shortcuts, accept text input, add **Get Dictionary from Input**, then **Get Dictionary Value** with the key `sender`, `activity` or `time`. A sender can be missing, so handle that case. This input flow has not been verified end to end on macOS 15.
 
 ## 6. Activity and Diagnostics (Advanced)
 

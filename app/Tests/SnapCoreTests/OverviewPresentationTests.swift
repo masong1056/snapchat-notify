@@ -104,6 +104,8 @@ final class OverviewPresentationTests: XCTestCase {
             (#"{"enabled":true,"dryRun":true}"#, "Last loaded settings: test mode is on; actions won’t run"),
             (#"{"enabled":true,"dryRun":false,"shortcut":"fixture"}"#, "Last loaded settings: Shortcut is enabled"),
             (#"{"enabled":true,"dryRun":false,"script":"/tmp/fixture"}"#, "Last loaded settings: a script is enabled, not a Shortcut"),
+            (#"{"enabled":true,"dryRun":false,"actions":[{"id":"a","label":"A","kind":"shortcut","shortcut":"x"},{"id":"b","label":"B","kind":"shortcut","shortcut":"y"}]}"#, "Last loaded settings: 2 Shortcuts are enabled"),
+            (#"{"enabled":true,"dryRun":false,"actions":[{"id":"a","label":"A","kind":"shortcut","shortcut":"x"},{"id":"b","label":"B","kind":"script","script":"/tmp/y"}]}"#, "Last loaded settings: 2 actions are enabled (1 Shortcut, 1 script)"),
             (#"{"enabled":true,"dryRun":false}"#, "Last loaded settings: action needs attention")
         ] {
             let result = OverviewPresentation(status: status(.healthy), hasRefreshed: true, history: nil,

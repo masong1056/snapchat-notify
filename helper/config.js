@@ -6,6 +6,8 @@ const path = require("node:path");
 const EVENT_TYPES = Object.freeze(["chat", "snap", "calling", "missed_call", "typing", "unrecognized"]);
 const SHORTCUT_INPUT_FIELDS = Object.freeze(["sender", "activity", "time"]);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_ACTIONS = 10;
+const ACTION_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 
 function object(value, label, keys) {
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).some((key) => !keys.includes(key))) {
@@ -40,6 +42,49 @@ function text(value, label, max) {
   return value.trim();
 }
 
+// Actions are the Shortcuts and scripts that run for a person. Configs written before actions existed keep
+// working: their single shortcut and script fields become two implicit actions for everyone.
+function validateActions(value, people) {
+  const bad = () => new Error("Invalid trigger.actions.");
+  if (!Array.isArray(value) || value.length > MAX_ACTIONS) throw bad();
+  const ids = new Set();
+  return value.map((entry) => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry) ||
+        Object.keys(entry).some((key) => !["id", "label", "enabled", "kind", "shortcut", "script", "eventTypes", "person", "inputFields", "timeoutSeconds"].includes(key))) throw bad();
+    try {
+      const id = text(entry.id, "action id", 32);
+      const label = text(entry.label, "action label", 64);
+      if (!ACTION_ID.test(id) || ids.has(id) || !label) throw bad();
+      ids.add(id);
+      if (!["shortcut", "script"].includes(entry.kind)) throw bad();
+      const shortcut = text(entry.shortcut, "action shortcut", 256);
+      const script = text(entry.script, "action script", 4096);
+      if (entry.kind === "shortcut" ? !shortcut || script : !script || shortcut || !path.isAbsolute(script)) throw bad();
+      const eventTypes = entry.eventTypes === undefined ? null : types(entry.eventTypes, [], "action eventTypes");
+      if (eventTypes && !eventTypes.length) throw bad();
+      const person = text(entry.person, "action person", 36).toLowerCase();
+      if (person && (!UUID.test(person) || !people.includes(person))) throw bad();
+      const inputFields = entry.inputFields === undefined ? [] : entry.inputFields;
+      const allowedFields = entry.kind === "script" ? ["sender"] : SHORTCUT_INPUT_FIELDS;
+      if (!Array.isArray(inputFields) || inputFields.some((field) => !allowedFields.includes(field)) ||
+          new Set(inputFields).size !== inputFields.length) throw bad();
+      const timeoutSeconds = entry.timeoutSeconds === undefined ? null : integer(entry.timeoutSeconds, null, 1, 3600, "action timeout");
+      return { id, label, enabled: boolean(entry.enabled, true, "action enabled"), kind: entry.kind, shortcut, script,
+        eventTypes, person, inputFields: [...inputFields], timeoutSeconds, legacy: false };
+    } catch { throw bad(); }
+  });
+}
+
+function effectiveActions(trigger) {
+  if (Array.isArray(trigger.actions)) return trigger.actions;
+  return [
+    ...(trigger.shortcut ? [{ id: "shortcut", label: "Shortcut", enabled: true, kind: "shortcut", shortcut: trigger.shortcut, script: "",
+      eventTypes: null, person: "", inputFields: trigger.shortcutInputFields ?? [], timeoutSeconds: null, legacy: true }] : []),
+    ...(trigger.script ? [{ id: "script", label: "Script", enabled: true, kind: "script", shortcut: "", script: trigger.script,
+      eventTypes: null, person: "", inputFields: [], timeoutSeconds: null, legacy: true }] : [])
+  ];
+}
+
 function validateConfig(input) {
   object(input, "root", ["targetUuid", "targetName", "confirmedTargetUuid", "targets", "history", "trigger", "monitor"]);
   const multi = input.targets !== undefined;
@@ -69,7 +114,7 @@ function validateConfig(input) {
     }
   }
   const h = object(input.history === undefined ? {} : input.history, "history", ["targetOnly", "eventTypes", "retentionDays", "jsonlAll"]);
-  const t = object(input.trigger === undefined ? {} : input.trigger, "trigger", ["enabled", "dryRun", "eventTypes", "cooldownSeconds", "timeoutSeconds", "shortcut", "script", "shortcutInputFields"]);
+  const t = object(input.trigger === undefined ? {} : input.trigger, "trigger", ["enabled", "dryRun", "eventTypes", "cooldownSeconds", "timeoutSeconds", "shortcut", "script", "shortcutInputFields", "actions"]);
   const m = object(input.monitor === undefined ? {} : input.monitor, "monitor", ["gapSeconds", "alerts"]);
   const a = object(m.alerts === undefined ? {} : m.alerts, "monitor.alerts", ["enabled", "dryRun", "cooldownSeconds", "timeoutSeconds"]);
   const history = {
@@ -94,6 +139,10 @@ function validateConfig(input) {
     throw new Error("Invalid trigger.shortcutInputFields.");
   }
   trigger.shortcutInputFields = [...trigger.shortcutInputFields];
+  if (t.actions !== undefined) {
+    if (trigger.shortcut || trigger.script || trigger.shortcutInputFields.length) throw new Error("Invalid trigger.actions.");
+    trigger.actions = validateActions(t.actions, multi ? targets.map((target) => target.uuid) : targetUuid ? [targetUuid] : []);
+  }
   const monitor = {
     gapSeconds: integer(m.gapSeconds, 120, 1, 86400, "monitor.gapSeconds"),
     alerts: {
@@ -104,7 +153,7 @@ function validateConfig(input) {
     }
   };
   if (trigger.script && !path.isAbsolute(trigger.script)) throw new Error("trigger.script must be an absolute path.");
-  if (trigger.enabled && ((!multi && (!targetUuid || confirmedTargetUuid !== targetUuid)) || (!trigger.shortcut && !trigger.script))) {
+  if (trigger.enabled && ((!multi && (!targetUuid || confirmedTargetUuid !== targetUuid)) || !effectiveActions(trigger).some((action) => action.enabled))) {
     throw new Error("Enabling triggers requires matching targetUuid and confirmedTargetUuid, and a shortcut or script.");
   }
   return { targetUuid, targetName, confirmedTargetUuid, ...(multi ? { targets } : {}), history, trigger, monitor };
@@ -122,4 +171,4 @@ function historyAccepts(record, history) {
     (history.eventTypes.includes(record.event_type) && (!history.targetOnly || record.is_target === true));
 }
 
-module.exports = { EVENT_TYPES, UUID, validateConfig, loadConfig, historyAccepts };
+module.exports = { EVENT_TYPES, UUID, effectiveActions, validateConfig, loadConfig, historyAccepts };

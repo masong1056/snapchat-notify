@@ -239,8 +239,7 @@ public struct InstallationInspector {
                 try checkText(target["displayName"], maximum: 256)
             }
             let settings = document.initial
-            if settings.triggerEnabled && settings.shortcut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
-                settings.script.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if settings.triggerEnabled && !settings.actions.contains(where: \.enabled) {
                 throw SettingsError.validation
             }
         }

@@ -5,12 +5,31 @@ const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { execFile } = require("node:child_process");
-const { EVENT_TYPES, UUID } = require("./config");
+const { EVENT_TYPES, UUID, effectiveActions } = require("./config");
+
+function cleanSender(sender) {
+  if (typeof sender !== "string") return "";
+  return Array.from(sender.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "")).slice(0, 256).join("").trim();
+}
+
+// A script that other users could have replaced must not run automatically. Scripts saved as actions are
+// checked; the single script of an older configuration keeps its previous behavior.
+function scriptProblem(file, uid = process.getuid?.()) {
+  try {
+    const info = fs.statSync(file);
+    const folder = fs.statSync(path.dirname(file));
+    if (!info.isFile() || !(info.mode & 0o100)) return "not an executable file";
+    if (uid !== undefined && info.uid !== uid && info.uid !== 0) return "owned by another user";
+    if (info.mode & 0o022) return "writable by other users";
+    if (folder.mode & 0o022 && !(folder.mode & 0o1000)) return "in a folder others can change";
+    return null;
+  } catch { return "not found"; }
+}
 
 function shortcutInput(event, fields, sender) {
   const input = {};
   if (fields.includes("sender") && typeof sender === "string") {
-    const name = Array.from(sender.replace(/[\u0000-\u001f\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "")).slice(0, 256).join("").trim();
+    const name = cleanSender(sender);
     if (name) input.sender = name;
   }
   if (fields.includes("activity")) {
@@ -85,19 +104,23 @@ class Triggers {
       this.config.targetUuid && this.config.confirmedTargetUuid === this.config.targetUuid;
     if (!cfg.enabled || event.record_type !== "event" || event.is_target !== true ||
         event.identity_basis !== "uuid-candidate" || !confirmed ||
-        !this.config.history.eventTypes.includes(event.event_type) || !cfg.eventTypes.includes(event.event_type) ||
-        !UUID.test(event.nonce)) return;
-    const actions = [
-      ...(cfg.shortcut ? [{ kind: "shortcut", file: "/usr/bin/shortcuts", args: ["run", "--", cfg.shortcut] }] : []),
-      ...(cfg.script ? [{ kind: "script", file: cfg.script, args: [] }] : [])
-    ];
+        !this.config.history.eventTypes.includes(event.event_type) || !UUID.test(event.nonce)) return;
+    const configured = effectiveActions(cfg).filter((action) => action.enabled);
+    const accepts = (action) => (action.eventTypes ?? cfg.eventTypes).includes(event.event_type);
+    if (!(configured.length ? configured.some(accepts) : cfg.eventTypes.includes(event.event_type))) return;
+    const personUuid = multi ? target.uuid : this.config.targetUuid;
+    const actions = configured.filter((action) => accepts(action) && (!action.person || action.person === personUuid)).map((action) => ({
+      id: action.id, kind: action.kind, legacy: action.legacy, inputFields: action.inputFields, timeoutSeconds: action.timeoutSeconds,
+      file: action.kind === "shortcut" ? "/usr/bin/shortcuts" : action.script,
+      args: action.kind === "shortcut" ? ["run", "--", action.shortcut] : []
+    }));
     const now = Date.now();
     if (multi && this.state.version !== 2) {
       this.state = { ...this.state, version: 2, secret: crypto.randomBytes(32).toString("hex"),
         legacyLastByType: { ...this.state.lastByType }, lastByTarget: {} };
     }
     const key = multi ? crypto.createHmac("sha256", this.state.secret).update(target.uuid).digest("hex") : null;
-    const runningKey = (action) => multi ? `${key}:${action.kind}` : action.kind;
+    const runningKey = (action) => multi ? `${key}:${action.id}` : action.id;
     const duplicate = this.state.nonces.includes(event.nonce);
     const last = multi ? Math.max(this.state.legacyLastByType[event.event_type] ?? 0,
       this.state.lastByTarget[key]?.[event.event_type] ?? 0) : this.state.lastByType[event.event_type] ?? 0;
@@ -128,12 +151,16 @@ class Triggers {
       else if (cooling) this.emit(event, action.kind, "skipped_cooldown", id);
       else if (this.running.has(runningKey(action)) || this.running.size >= 10) this.emit(event, action.kind, "skipped_overlap", id);
       else if (cfg.dryRun) this.emit(event, action.kind, "dry_run", id);
-      else this.run(event, action, id, action.kind === "shortcut" && cfg.shortcutInputFields.length
-        ? shortcutInput(event, cfg.shortcutInputFields, sender) : undefined, runningKey(action));
+      else if (action.kind === "script" && !action.legacy && scriptProblem(action.file)) {
+        console.error("A script action was not run because its file is missing or unsafe.");
+        this.emit(event, action.kind, "failure", id, null, 0);
+      } else this.run(event, action, id, action.kind === "shortcut" && action.inputFields.length
+        ? shortcutInput(event, action.inputFields, sender) : undefined, runningKey(action),
+        action.kind === "script" && action.inputFields.includes("sender") ? cleanSender(sender) : "");
     }
   }
 
-  run(event, action, id, input, runningKey = action.kind) {
+  run(event, action, id, input, runningKey = action.id ?? action.kind, scriptSender = "") {
     this.emit(event, action.kind, "started", id);
     this.running.add(runningKey);
     const start = Date.now();
@@ -158,12 +185,13 @@ class Triggers {
     const env = {
       PATH: "/usr/bin:/bin:/usr/sbin:/sbin", HOME: os.homedir(), TMPDIR: os.tmpdir(),
       SNAP_EVENT_TYPE: event.event_type, SNAP_OBSERVED_AT: event.observed_at,
-      SNAP_IS_TARGET: "true", SNAP_NONCE: event.nonce
+      SNAP_IS_TARGET: "true", SNAP_NONCE: event.nonce,
+      ...(scriptSender ? { SNAP_SENDER: scriptSender } : {})
     };
     let child;
     try {
       child = this.execute(action.file, action.args, {
-        env, timeout: this.config.trigger.timeoutSeconds * 1000, killSignal: "SIGKILL", maxBuffer: 65536
+        env, timeout: (action.timeoutSeconds ?? this.config.trigger.timeoutSeconds) * 1000, killSignal: "SIGKILL", maxBuffer: 65536
       }, finish);
     } catch (error) {
       finish(error);

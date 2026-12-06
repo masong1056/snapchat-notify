@@ -13,7 +13,7 @@ Snapchat Notify is an experimental macOS app that watches **Snapchat Web** for a
 5. [Existing setups](#existing-setups)
 6. [Everyday use](#everyday-use)
 7. [Settings](#settings)
-8. [Shortcuts](#shortcuts)
+8. [Actions](#actions)
 9. [Activity history](#activity-history)
 10. [Status, gaps and limits](#status-gaps-and-limits)
 11. [Where files live](#where-files-live)
@@ -31,7 +31,7 @@ Snapchat Notify is an experimental macOS app that watches **Snapchat Web** for a
 
 - Runs a separate Google Chrome window used only for Snapchat Web and watches the notifications Snapchat Web raises there.
 - Recognises chats, Snaps, calls and missed calls from the people you selected and records that they happened (type and time, not message text).
-- Optionally runs one Apple Shortcut when matching activity is detected.
+- Optionally runs your **actions** (Apple Shortcuts and/or scripts, up to 10) when matching activity is detected.
 - **Remote (preview, off by default, Advanced mode ▸ Remote Devices page):** can tell your own paired devices on your Tailscale network that activity happened, without names, ids or commands. The Remote client app is separate and available for macOS only for now; **Windows and Linux: coming later (not available yet)**, with no date promised. The helper part needs a runtime update. See [`docs/REMOTE.md`](docs/REMOTE.md).
 - Starts its two background services when you log in and restarts them if they exit.
 
@@ -65,7 +65,7 @@ On a Mac with no earlier setup, the app opens a guided setup. The top shows "Ste
 1. **Welcome and review.** Explains what will be created. Choosing **Set up** creates the app's private files, a separate Chrome profile for Snapchat and two background services (see [Where files live](#where-files-live)), then starts them. Chrome's own "Welcome" and "default browser" prompts are switched off for this private browser only; the app does not turn on Chrome usage or crash reporting.
 2. **Sign in to Snapchat.** Choose **Open Snapchat**, sign in yourself in the new Chrome window, then choose **I signed in — check connection**. This checks the browser connection only; it cannot confirm that you are signed in.
 3. **Choose someone to watch.** Choose **Find people**. For up to 10 minutes the app lists conversations it sees; have the person send something, then pick them and confirm. You can **Continue without a person**, but nothing is watched until you add one in People.
-4. **Add a Shortcut (optional).** Pick a Shortcut to run on matching activity, or **Skip for now** and add one later in Settings. See [Shortcuts](#shortcuts).
+4. **Add a Shortcut (optional).** Pick a Shortcut to run on matching activity, or **Skip for now** and add one later in Settings. See [Actions](#actions).
 
 A final screen confirms setup is finished. If setup is interrupted, the app offers to continue and keeps what it already created.
 
@@ -96,7 +96,7 @@ Keyboard: Command-R refresh; Command-Shift-S Simple; Command-Shift-A Advanced; C
 ### People
 
 - Give a person a nickname (kept on this Mac), or turn on finding for 10 minutes, 1 hour or 24 hours to list conversations the app sees.
-- You can select up to **10 people**. All selected people share the same Shortcut and activity filters.
+- You can select up to **10 people**. Each action can run for everyone you watch or for one person.
 - A notification that matches more than one watched person is ambiguous and does not trigger an action.
 - A person you add by conversation signal appears in the list and the Overview straight away, as "Unnamed person N" (or the optional name you typed), marked as not seen yet. A real name only appears after activity from that conversation is seen while finding people is on; the app never makes up a name.
 - In **Advanced** mode, People also has **Add UUID candidate…** for entering a conversation signal by hand. A UUID is a conversation signal, not proof of who someone is.
@@ -106,22 +106,27 @@ Keyboard: Command-R refresh; Command-Shift-S Simple; Command-Shift-A Advanced; C
 
 Changes are reviewed and then **applied**. Applying checks the configuration, keeps a private backup, restarts the watcher (activity can be missed meanwhile) and rolls back if it fails. If the file changed elsewhere, the app asks you to reload instead of overwriting it. The settings file is saved readable only by your user.
 
-- **Watched people** and **Your Shortcut** (see below).
-- **Automatic actions:** this is what lets the app run your Shortcut for real when matching activity is detected. It is on once you choose a Shortcut and off if you skipped one. There is no test or "dry run" mode.
+- **Watched people** and **Actions** (see below).
+- **Automatic actions:** this is what lets the app run your actions for real when matching activity is detected. It is on once you add and turn on an action, and off if you skipped it. There is no test or "dry run" mode.
 - **Activity to watch:** Chat, Snap, Calling, Missed call.
-- **Shortcut input:** optional details passed to your Shortcut.
-- **Advanced only:** cooldown (default 30 seconds) and timeout (default 30 seconds) for the Shortcut, and the gap threshold (default 120 seconds).
+- **Advanced only:** cooldown (default 30 seconds, shared by all actions) and timeout (default 30 seconds, which each action can override), and the gap threshold (default 120 seconds).
 - **Remove Snapchat Notify data:** see [Uninstall](#uninstall).
 
-Older configurations may still hold a script path or a test-mode switch. The app no longer shows them. An existing script keeps being used until you choose a Shortcut, which replaces it. The app warns (without showing the path) if such a script could be changed by other users.
+Older configurations may still hold a test-mode switch, which the app no longer shows. An older single Shortcut and/or script is shown as ordinary actions for everyone you watch and keeps working exactly as before until you change the actions. Once you save a change to the actions, the older fields are replaced by the new list.
 
-## Shortcuts
+## Actions
+
+**Actions** are the things that run when matching activity is detected: each is an Apple Shortcut or a script file on this Mac. You can add up to 10. For each one you choose a name, what to run, who it runs for (everyone you watch, or one saved person), which activity types trigger it (or follow the main list), which details it receives, and, in Advanced, its own time limit. Every matching action runs for an event.
+
+- **Apple Shortcut.** Choose it from a list the app reads from the Shortcuts app. If the list cannot be read, type its exact name. Shortcut names are not written to logs, review text or exported settings.
+- **Script.** Choose a script file on this Mac (click **Add script**). It is run directly, with no shell and no arguments, so nothing from Snapchat is ever placed in a command line. It must be a regular file that you own (or root owns), marked as runnable, that other users cannot change, in a folder others cannot change. If it fails that check, the action is skipped and recorded as a failure instead of running. Scripts get only a few settings as environment variables (`SNAP_EVENT_TYPE`, `SNAP_OBSERVED_AT`, `SNAP_IS_TARGET`, `SNAP_NONCE`, plus `PATH`, `HOME`, `TMPDIR`), no standard input, and the sender name as `SNAP_SENDER` only if you turn that on. Script paths are never written to logs, review text or exported settings. Your script runs with your own permissions, so only use scripts you trust.
+- Each action has its own time limit (default: the main timeout), and an action is skipped if it is still running for the same person. The cooldown is shared.
 
 Choose a Shortcut from a list the app reads from the Shortcuts app. If the list cannot be read, type its exact name. Shortcut names are not written to logs or exported settings.
 
-- The app cannot verify that a Shortcut will run, and there is no test button. Try it in the Shortcuts app first.
+- The app cannot verify that a Shortcut or script will run, and there is no test button. Try it yourself first.
 - A Shortcut that needs approval or interaction may not complete unattended.
-- **Shortcut input is off by default.** You can send the sender name (the title Snapchat showed, which may be missing), the type of activity and the time, as JSON text. In Shortcuts, add *Get Dictionary from Input*, then *Get Dictionary Value* with the keys `sender`, `activity` or `time`. Message text is never included. What your Shortcut does with the input is up to you.
+- **Shortcut input is off by default, per action.** You can send the sender name (the title Snapchat showed, which may be missing), the type of activity and the time, as JSON text. In Shortcuts, add *Get Dictionary from Input*, then *Get Dictionary Value* with the keys `sender`, `activity` or `time`. Message text is never included. What your Shortcut does with the input is up to you.
 
 ## Activity history
 

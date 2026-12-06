@@ -205,9 +205,9 @@ struct GuidedSetupView: View {
         do {
             guard let checkout = model.checkout else { throw SettingsError.validation }
             let draft = try SettingsStore(checkout: checkout).load().initial
-            shortcutName = draft.shortcut
+            shortcutName = draft.primaryShortcut
             existingActionNeedsReview = !model.setupAwaitingSignIn &&
-                (!draft.script.isEmpty || draft.triggerDryRun || !draft.triggerEnabled)
+                (draft.hasScriptAction || draft.triggerDryRun || !draft.triggerEnabled)
             personComplete = true
         } catch {
             model.setupCheckMessage = "We couldn't load your settings. Try again."
