@@ -32,7 +32,7 @@ public struct RemoteSnapshot: Equatable, Sendable {
     public struct Target: Equatable, Sendable, Identifiable {
         public let id: String
         public let enabled: Bool
-        public let label: String?
+        public let nickname: String?
         public let localName: String?
     }
 
@@ -145,7 +145,7 @@ public enum RemoteSnapshotParser {
         let targets = try list("targets", max: 20).map { item in
             let id = try text(item["id"], max: 32) ?? ""
             guard matches(id, "^[0-9a-f]{32}$"), let isEnabled = item["enabled"] as? Bool else { throw fail() }
-            return RemoteSnapshot.Target(id: id, enabled: isEnabled, label: try text(item["label"], max: 64, optional: true),
+            return RemoteSnapshot.Target(id: id, enabled: isEnabled, nickname: try text(item["nickname"], max: 64, optional: true),
                                          localName: try text(item["local_name"], max: 256, optional: true))
         }
         guard Set(devices.map(\.id)).count == devices.count, Set(pending.map(\.id)).count == pending.count,
@@ -277,14 +277,6 @@ public struct RemoteAdminClient: Sendable {
     public func approve(_ id: String) throws { try command(["approve", try Self.validId(id)]) }
     public func deny(_ id: String) throws { try command(["deny", try Self.validId(id)]) }
     public func forget(_ id: String) throws { try command(["forget", try Self.validId(id)]) }
-
-    public func setLabel(target: String, label: String?) throws {
-        guard target.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil else { throw RemoteAdminError.invalid }
-        let cleaned = label?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard cleaned == nil || cleaned!.isEmpty || (cleaned!.utf16.count <= 64 &&
-              !cleaned!.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })) else { throw RemoteAdminError.invalid }
-        try command(cleaned?.isEmpty == false ? ["label", target, cleaned!] : ["label", target])
-    }
 
     private static func validId(_ id: String) throws -> String {
         guard id.range(of: "^[0-9a-f]{8}$", options: .regularExpression) != nil else { throw RemoteAdminError.invalid }

@@ -284,4 +284,25 @@ function observeNotification(payload, target, contactsFile, discoveryFile, reten
   return true;
 }
 
-module.exports = { Contacts, discoveryState, startDiscovery, stopDiscovery, name, observeNotification, targetKey, targetKeys, readDiscoveryDiagnostic };
+// Read-only: the nickname the owner typed for each requested candidate (lower-case UUID or name key).
+// Never the observed Snapchat name. Returns an empty map when the file is missing or unreadable.
+function readNicknames(file, candidates) {
+  const result = new Map();
+  try {
+    const info = fs.lstatSync(file);
+    if (!info.isFile() || info.isSymbolicLink() || candidates.length === 0) return result;
+    const { DatabaseSync } = require("node:sqlite");
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      db.exec("PRAGMA busy_timeout=200");
+      const find = db.prepare("SELECT nickname FROM contacts WHERE candidate=?");
+      for (const candidate of candidates) {
+        const row = find.get(String(candidate).toLowerCase());
+        if (row && typeof row.nickname === "string" && row.nickname.trim()) result.set(candidate, row.nickname);
+      }
+    } finally { db.close(); }
+  } catch { /* no nicknames available */ }
+  return result;
+}
+
+module.exports = { Contacts, readNicknames, discoveryState, startDiscovery, stopDiscovery, name, observeNotification, targetKey, targetKeys, readDiscoveryDiagnostic };

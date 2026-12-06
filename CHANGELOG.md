@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Remote labels now come from People nicknames:** The label devices see for a person is now simply the nickname you gave them on the People page, read fresh for each event, so renaming someone changes it at once. It is never the Snapchat name or the person's id, and a person with no nickname is sent with no label (devices still get the anonymous target id). The separate `remote label` step is retired: the command and the Remote Devices page's label box are gone or harmless, and any label saved earlier is ignored. The Remote Devices page now shows what each person is sent as. The Remote app is unchanged. **Needs a runtime update** to reach an existing install (the helper changed); the page change ships with the next app build. See [`docs/REMOTE.md`](docs/REMOTE.md).
+
 ## 1.2.0
 
 - **Version 1.2.0 (build 3), a coordinated release:** Snapchat Notify and the new Snapchat Notify Remote for macOS share this one version number and one tag (`v1.2.0`). The release now attaches two DMGs, `Snapchat-Notify-1.2.0.dmg` and `Snapchat-Notify-Remote-1.2.0.dmg`, each with its `.sha256`, plus one update feed per app (`appcast.xml` for Snapchat Notify, `appcast-remote.xml` for Remote, each signed with its own key). The release workflow builds both apps first and creates the release only after both succeed; it refuses a tag whose version differs from either app, and refuses to release the Remote app while its update key is still the placeholder. **Needs a runtime update** to reach an existing install (new `snapshot` and `pair-cancel` remote commands, `remote disable` clears the pairing code). Remote stays off by default.

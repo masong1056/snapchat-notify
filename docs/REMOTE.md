@@ -17,7 +17,7 @@ Nothing is sent and nothing listens unless **you** turn it on. Detection, histor
 
 ## What is sent, and what is never sent
 
-An event contains only: a random event id, the activity type (`chat`, `snap`, `calling` or `missed_call`), the time it was observed, a **random opaque target id** (derived from the person with a private per-install salt, so it cannot be reversed or matched to anyone) and, optionally, a **label you typed yourself** (`remote label`). Typing indicators are not forwarded.
+An event contains only: a random event id, the activity type (`chat`, `snap`, `calling` or `missed_call`), the time it was observed, a **random opaque target id** (derived from the person with a private per-install salt, so it cannot be reversed or matched to anyone) and, optionally, a **label that is the nickname you gave that person on the People page** (never the Snapchat name; no nickname means no label). Typing indicators are not forwarded.
 
 Never sent: the Snapchat display name or title, the person's identifier, message text, **any command, Shortcut name or script path**, or anything from history. The server does not tell devices what to run; a device only runs what its own owner configured locally.
 
@@ -30,7 +30,7 @@ Switch to **Advanced mode**, then open **Remote Devices** in the sidebar (or pre
 - **Add a device:** shows a one-time pairing code with a countdown. It is shown only here and never written to a log. You can cancel it early.
 - **Waiting for your approval:** a device that entered the code appears here; you choose Approve or Deny.
 - **Paired devices:** each device with its last-seen time, and **Forget** (or **Forget all**) to revoke it at once.
-- **Labels:** the text a device sees for each of your confirmed People is a label you choose, never the Snapchat name.
+- **Labels:** the text a device sees for each of your confirmed People is the nickname you typed for them on the People page, never the Snapchat name. It is read fresh for every event, so renaming someone there changes what devices see from the next event on. A person with no nickname is sent with no label (devices see only the anonymous target id). The old `remote label` step is retired: it no longer sets anything, and any label saved with it earlier is ignored. Nicknames longer than 64 bytes are cut to fit.
 - **Restart Remote:** reloads the gateway. Use it after a runtime update, because only the two older agents are rewritten by a runtime update; the Remote agent keeps running the helper code it started with until restarted.
 
 The page talks to the helper through two small read-only/limited commands added in this phase: `remote snapshot` (one JSON document with no tokens or keys) and `remote pair-cancel`. It runs the helper with no shell, a 30-second limit and output size limits, and shows only fixed wording for errors, never the helper's own text. **Uninstalling app data** now also stops and removes the Remote agent first.
@@ -87,14 +87,10 @@ node helper/cli.js remote devices
 node helper/cli.js remote forget <id>
 ```
 
-**Air / Pro / VM: name a person with a label you choose (list ids first).**
+**Air / Pro / VM: see what each person is sent to devices as.** Give the person a nickname on the People page first; there is nothing to set here.
 
 ```sh
 node helper/cli.js remote targets
-```
-
-```sh
-node helper/cli.js remote label <target-id> Best friend
 ```
 
 **Air / Pro: turn everything off again.**
