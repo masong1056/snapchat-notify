@@ -636,7 +636,10 @@ test("the command line enables Remote, pairs and approves a device, delivers an 
   await until(() => closed, 6000);
   const afterForget = await request(port, { url: "/v1/summary", headers: sign("/v1/summary") });
   assert.equal(afterForget.status, 401);
+  run("pair-start");
+  assert.match(run("status"), /Pairing code active: yes/);
   run("disable");
+  assert.match(run("status"), /Pairing code active: no/);
   await until(() => store.readJson("status.json", null)?.state === "disabled", 10000);
   child.kill("SIGTERM");
   await until(() => child.exitCode !== null || child.signalCode !== null);
