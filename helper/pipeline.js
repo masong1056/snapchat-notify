@@ -7,13 +7,14 @@ const { History } = require("./history");
 const { Triggers } = require("./triggers");
 
 class Pipeline {
-  constructor({ config, log, rawLog, database, stateFile, HistoryImpl = History, execute, labelEvent = () => {} }) {
+  constructor({ config, log, rawLog, database, stateFile, HistoryImpl = History, execute, labelEvent = () => {}, remotePublish = () => {} }) {
     this.config = config;
     this.log = log;
     this.rawLog = rawLog;
     this.database = database;
     this.HistoryImpl = HistoryImpl;
     this.labelEvent = labelEvent;
+    this.remotePublish = remotePublish;
     this.history = null;
     this.nextRetry = 0;
     this.openHistory();
@@ -54,6 +55,8 @@ class Pipeline {
       }
     }
     if (record.record_type === "event") this.triggers.handle(record, sender, target);
+    // Best effort and isolated: Remote can never change what is detected, stored or triggered.
+    if (record.record_type === "event") { try { this.remotePublish(record, target); } catch { /* ignored */ } }
     if (labelTarget) {
       try { this.labelEvent(record, target); } catch { console.error("Could not save the local contact label."); }
     }

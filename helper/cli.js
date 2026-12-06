@@ -13,6 +13,8 @@ const { acquireLock, alive } = require("./lock");
 const { GapMonitor, readState, statusFromState } = require("./monitor");
 const { machineStatus } = require("./status-json");
 const { layout } = require("./layout");
+const { createPublisher } = require("./remote-publisher");
+const { remoteCommand, SUBCOMMANDS } = require("./remote-cli");
 const { Contacts, discoveryState, startDiscovery, stopDiscovery, observeNotification, targetKey, targetKeys, readDiscoveryDiagnostic } = require("./contacts");
 
 const root = __dirname;
@@ -26,7 +28,7 @@ const monitorStateFile = path.join(storage.data, "monitor-state.json");
 const contactsFile = path.join(storage.data, "contacts.sqlite");
 const discoveryFile = path.join(storage.data, "contacts-discovery.json");
 const discoveryDiagnosticFile = path.join(storage.data, "contacts-discovery-diagnostic.json");
-const usage = "Usage: node helper/cli.js watch [--discovery] [--raw] | tail [--follow] | export <new-file> | purge-raw | status [--json] | config validate <file> | history list [limit] | history export <json|csv> <new-file> | history import [jsonl-file] | install-agent | uninstall-agent | agent-status";
+const usage = `Usage: node helper/cli.js watch [--discovery] [--raw] | tail [--follow] | export <new-file> | purge-raw | status [--json] | config validate <file> | history list [limit] | history export <json|csv> <new-file> | history import [jsonl-file] | install-agent | uninstall-agent | agent-status | ${SUBCOMMANDS}`;
 
 async function showStatus(machine = false) {
   let running = false;
@@ -142,7 +144,7 @@ async function main(args) {
     let pipeline;
     let monitor;
     try {
-      pipeline = new Pipeline({ config, log, rawLog, database, stateFile, labelEvent: (record, target) => {
+      pipeline = new Pipeline({ config, log, rawLog, database, stateFile, remotePublish: createPublisher({ config, dataDir: storage.data }), labelEvent: (record, target) => {
         if (!fs.existsSync(contactsFile)) return;
         const contacts = new Contacts(contactsFile, { busyTimeout: 100 });
         try { contacts.labelEvent(target?.uuid ?? targetKey(config), record); } finally { contacts.close(); }
@@ -297,6 +299,8 @@ async function main(args) {
     const operation = { "install-agent": "install", "uninstall-agent": "uninstall", "agent-status": "status" }[command];
     manageAgents(operation, { home: os.homedir(), repo: path.dirname(root), node: process.execPath,
       uid: process.getuid(), dataHome: storage.managed ? storage.home : undefined });
+  } else if (command === "remote") {
+    await remoteCommand(rest, { storage, codeRoot: root });
   } else if (command === "history") {
     const [action, ...args] = rest;
     const config = loadConfig(path.join(storage.home, "config.json"));

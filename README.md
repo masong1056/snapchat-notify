@@ -32,6 +32,7 @@ Snapchat Notify is an experimental macOS app that watches **Snapchat Web** for a
 - Runs a separate Google Chrome window used only for Snapchat Web and watches the notifications Snapchat Web raises there.
 - Recognises chats, Snaps, calls and missed calls from the people you selected and records that they happened (type and time, not message text).
 - Optionally runs one Apple Shortcut when matching activity is detected.
+- **Remote (preview, off by default, command line only):** can tell your own paired devices on your Tailscale network that activity happened, without names, ids or commands. No client app yet; needs a runtime update. See [`docs/REMOTE.md`](docs/REMOTE.md).
 - Starts its two background services when you log in and restarts them if they exit.
 
 **Does not**
@@ -224,6 +225,7 @@ Each guide below is kept current with this README; the README is the entry point
 | [`docs/TRANSFER.md`](docs/TRANSFER.md) | Moving to another Mac or starting over; the older command-line transfer is kept as legacy. |
 | [`docs/REFERENCE.md`](docs/REFERENCE.md) | Technical reference: managed install, runtime updates, profile switch, Phase 3 security changes, and the command-line watcher. |
 | [`docs/RELEASING.md`](docs/RELEASING.md) | Building the DMG, the tag-driven release workflow, and the disabled notarization path. |
+| [`docs/REMOTE.md`](docs/REMOTE.md) | The optional Remote gateway preview (off by default): what it sends, security design and manual test steps. |
 | [`docs/FEASIBILITY.md`](docs/FEASIBILITY.md) | Historical record of the original proof-of-concept observations. |
 | [`RESEARCH.md`](RESEARCH.md) | Historical desk research that preceded the project. |
 | [`CHANGELOG.md`](CHANGELOG.md) | What changed. |
