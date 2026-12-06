@@ -4,6 +4,22 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 OUTPUT="$ROOT/build"
 APP="$OUTPUT/Snapchat Notify.app"
 REPO=$(dirname "$ROOT")
+# Release builds are universal (arm64 + x86_64) and are the default. SNAP_BUILD_ARCH=arm64 or x86_64 makes a
+# single-architecture build for LOCAL TESTING ONLY: it needs only the Command Line Tools (the universal build
+# needs full Xcode), is written to build/local-test-<arch>/, and produces no zip. Never release from it.
+SNAP_BUILD_ARCH="${SNAP_BUILD_ARCH:-}"
+case "$SNAP_BUILD_ARCH" in
+    "") ;;
+    arm64) NODE_ARCH=arm64 ;;
+    x86_64) NODE_ARCH=x64 ;;
+    *) echo "SNAP_BUILD_ARCH must be unset, arm64 or x86_64." >&2; exit 1 ;;
+esac
+if [ -n "$SNAP_BUILD_ARCH" ]; then
+    OUTPUT="$ROOT/build/local-test-$SNAP_BUILD_ARCH"
+    APP="$OUTPUT/Snapchat Notify.app"
+    mkdir -p "$OUTPUT"
+    echo "LOCAL TEST BUILD ($SNAP_BUILD_ARCH only). Not universal and not for release."
+fi
 # "-" is ad-hoc signing and needs no account. A Developer ID identity is only for a later notarized release
 # (see docs/RELEASING.md); it must be applied here because the runtime manifest hashes the signed node binary.
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
@@ -33,8 +49,14 @@ for arch in arm64 x64; do
     tar -xOf "$CACHE/$name" "node-v$VERSION-darwin-$arch/bin/node" > "$CACHE/node-$arch"
     chmod 700 "$CACHE/node-$arch"
 done
-swift build --package-path "$ROOT" -c release --arch arm64 --arch x86_64
-BIN=$(swift build --package-path "$ROOT" -c release --arch arm64 --arch x86_64 --show-bin-path)
+if [ -z "$SNAP_BUILD_ARCH" ]; then
+    swift build --package-path "$ROOT" -c release --arch arm64 --arch x86_64
+    BIN=$(swift build --package-path "$ROOT" -c release --arch arm64 --arch x86_64 --show-bin-path)
+else
+    # A target triple (not --arch) keeps SwiftPM on its own build system, which works without full Xcode.
+    swift build --package-path "$ROOT" -c release --triple "$SNAP_BUILD_ARCH-apple-macosx15.0"
+    BIN=$(swift build --package-path "$ROOT" -c release --triple "$SNAP_BUILD_ARCH-apple-macosx15.0" --show-bin-path)
+fi
 RES="$APP/Contents/Resources/runtime"
 mkdir -p "$APP/Contents/MacOS" "$RES/helper"
 for old in "$RES"/helper/*.js; do [ ! -f "$old" ] || rm -f "$old"; done
@@ -67,7 +89,11 @@ fi
 for source in "$REPO"/helper/*.js; do cp "$source" "$RES/helper/"; done
 cp "$ROOT/runtime-node.json" "$RES/node-version.json"
 tar -xOf "$CACHE/node-v$VERSION-darwin-arm64.tar.gz" "node-v$VERSION-darwin-arm64/LICENSE" > "$RES/NODE-LICENSE"
-lipo -create "$CACHE/node-arm64" "$CACHE/node-x64" -output "$RES/node"
+if [ -z "$SNAP_BUILD_ARCH" ]; then
+    lipo -create "$CACHE/node-arm64" "$CACHE/node-x64" -output "$RES/node"
+else
+    cp "$CACHE/node-$NODE_ARCH" "$RES/node"
+fi
 chmod 755 "$RES/node"
 if [ "$SIGN_IDENTITY" = "-" ]; then
     codesign --force --sign - "$RES/node"
@@ -114,6 +140,10 @@ lipo -archs "$APP/Contents/MacOS/SnapchatNotify"
 file "$APP/Contents/MacOS/SnapchatNotify"
 lipo -archs "$RES/node"
 codesign --verify --strict "$RES/node"
+if [ -n "$SNAP_BUILD_ARCH" ]; then
+    printf 'Built (LOCAL TEST, %s only, not for release): %s\n' "$SNAP_BUILD_ARCH" "$APP"
+    exit 0
+fi
 rm -f "$OUTPUT/Snapchat Notify.zip"
 ditto -c -k --keepParent "$APP" "$OUTPUT/Snapchat Notify.zip"
 printf 'Built: %s\nArchive: %s\n' "$APP" "$OUTPUT/Snapchat Notify.zip"

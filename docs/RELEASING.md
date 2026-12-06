@@ -11,6 +11,14 @@ sh app/build-app.sh
 sh app/make-dmg.sh
 ```
 
+**Local test build without full Xcode (not for release).** The universal build above needs full Xcode. On a Mac with only the Command Line Tools, set `SNAP_BUILD_ARCH` to `arm64` or `x86_64` (your Mac's architecture) to build one architecture instead:
+
+```sh
+SNAP_BUILD_ARCH=x86_64 sh app/build-app.sh
+```
+
+The app is written to `app/build/local-test-<arch>/Snapchat Notify.app`, is ad-hoc signed and verified the same way, uses only that architecture's pinned, checksum-verified Node, and makes no zip. It is for testing on that Mac only; `release.yml` and the DMG scripts always use the default universal build.
+
 `make-dmg.sh` builds the app first if `app/build/Snapchat Notify.app` is missing. It writes, in `app/build`:
 
 - `Snapchat-Notify-<version>.dmg`, volume name `Snapchat Notify <version>`.

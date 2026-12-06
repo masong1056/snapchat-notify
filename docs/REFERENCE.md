@@ -36,7 +36,7 @@ The Chrome agent runs `/Applications/Google Chrome.app` with `--remote-debugging
 sh app/build-app.sh
 ```
 
-This builds an arm64/x86_64 app (minimum macOS 15), ad-hoc signs it, verifies it, and creates `app/build/Snapchat Notify.zip`. Copy the ZIP to the other Mac privately (for example AirDrop).
+This builds an arm64/x86_64 app (minimum macOS 15), ad-hoc signs it, verifies it, and creates `app/build/Snapchat Notify.zip`. Copy the ZIP to the other Mac privately (for example AirDrop). With only the Command Line Tools (no full Xcode), the universal build cannot run; use the single-architecture local test build described in [`RELEASING.md`](RELEASING.md#build-the-dmg-locally) instead.
 
 The build downloads the pinned Node.js 24.22.3 LTS macOS arm64 and x64 archives from nodejs.org on first use, compares their SHA-256 values with the official checksum list **and** the pinned values in `app/runtime-node.json`, and caches them under `~/Library/Caches/SnapchatNotify/`. This verifies hashes, not the Node release team's cryptographic signature. No binaries are committed. The app includes the Node license, source archive hashes, and a per-file runtime hash manifest. Its ad-hoc signature does not enable hardened runtime, which would require an appropriate JIT entitlement.
 

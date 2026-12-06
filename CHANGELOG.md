@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Multiple actions, and scripts are back:** Settings now has an **Actions** list. Each action is an Apple Shortcut or a script on this Mac (up to 10), with its own name, person (everyone you watch or one saved person), activity types, input details and, in Advanced, time limit, mirroring the commands in Snapchat Notify Remote. Every matching action runs, so one person can trigger several. An older single Shortcut and/or script is shown as ordinary actions and keeps working exactly as before until you change the actions. Scripts run directly (no shell, no arguments) with a small fixed environment (`SNAP_SENDER` only if you opt in), and are refused, and recorded as a failure, unless you own them, they are runnable and others cannot change them or their folder. Shortcut names and script paths stay out of logs, review text and exported settings. The cooldown stays shared per person and activity; Activity shows the kind (Shortcut or Script) but not which action. **Needs a runtime update** to reach an existing install (the helper changed); until then an old helper rejects a config with actions and the app says so. See [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) and [`docs/REFERENCE.md`](docs/REFERENCE.md).
+- **Local test build without Xcode:** `SNAP_BUILD_ARCH=arm64` or `x86_64 sh app/build-app.sh` builds a single-architecture app under `app/build/local-test-<arch>/` using only the Command Line Tools. For local testing only; releases stay universal.
 
 ## 1.2.1
 
