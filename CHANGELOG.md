@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Docs:** `docs/RELEASING.md` now warns never to delete `appcast.xml` or the update zip from a published release, and explains how to restore them. Docs only; no app change.
+
 ## 1.1.0
 
 - **Version 1.1.0 (build 2):** First release with the built-in updater, so installed 1.0.0 copies need one manual install of this version. The Sparkle update window now shows this CHANGELOG section as the release notes: `app/make-appcast.sh` embeds the section for the app version (Markdown, escaped safely) in `appcast.xml`, and the new `app/changelog-section.sh` extracts it. The build and the release workflow stop with a clear message if the version has no non-empty section here. Helper unchanged; no runtime update needed.
