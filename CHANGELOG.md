@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **Snapchat Notify Remote has its own icon and a polished DMG:** The Remote app now uses its own Icon Composer icon (`remote-app/AppIcon.icon`, compiled the same way as the Snapchat Notify icon) and the same icon on the disk image. The Remote DMG now opens to the same yellow window as the Snapchat Notify one, with plates, an arrow and an Applications link, built with the same hash-pinned tool and the same checks. No change to the Snapchat Notify DMG or to how the Remote app works.
+
 ## 1.2.0
 
 - **Version 1.2.0 (build 3), a coordinated release:** Snapchat Notify and the new Snapchat Notify Remote for macOS share this one version number and one tag (`v1.2.0`). The release now attaches two DMGs, `Snapchat-Notify-1.2.0.dmg` and `Snapchat-Notify-Remote-1.2.0.dmg`, each with its `.sha256`, plus one update feed per app (`appcast.xml` for Snapchat Notify, `appcast-remote.xml` for Remote, each signed with its own key). The release workflow builds both apps first and creates the release only after both succeed; it refuses a tag whose version differs from either app, and refuses to release the Remote app while its update key is still the placeholder. **Needs a runtime update** to reach an existing install (new `snapshot` and `pair-cancel` remote commands, `remote disable` clears the pairing code). Remote stays off by default.

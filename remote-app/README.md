@@ -29,7 +29,7 @@ Needs Xcode (Swift 6) and Go. From the repository root:
 sh remote-app/make-remote-dmg.sh
 ```
 
-This builds the universal Go core (arm64 + amd64, joined with `lipo`), the universal app, signs inside-out (Sparkle helpers, framework, core, app; ad-hoc unless `SIGN_IDENTITY` is set), checks the signature, and writes `remote-app/build/Snapchat-Notify-Remote-<version>.dmg` and its `.sha256`. The app has no icon file on purpose.
+This builds the universal Go core (arm64 + amd64, joined with `lipo`), the universal app, signs inside-out (Sparkle helpers, framework, core, app; ad-hoc unless `SIGN_IDENTITY` is set), checks the signature, and writes `remote-app/build/Snapchat-Notify-Remote-<version>.dmg` and its `.sha256`. The app icon is `remote-app/AppIcon.icon` (the owner's Icon Composer file, never modified), compiled with `actool` like the Snapchat Notify icon; `remote-app/AppIcon.icns` is its precompiled fallback for machines without Xcode 26 or newer. The DMG has the same yellow window with plates, an arrow and an Applications link as the Snapchat Notify one (see `docs/RELEASING.md`) and uses the app icon as its volume icon.
 
 ## Test
 

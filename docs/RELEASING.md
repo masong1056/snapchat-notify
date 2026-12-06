@@ -26,6 +26,7 @@ How the window is made:
 - `app/dmg/settings.py` sets the window size, icon size and icon positions.
 - `app/dmg/requirements.txt` pins `dmgbuild`, `ds_store` and `mac_alias` by hash, and the script installs them with `--require-hashes` into `app/build/dmg-venv`. `dmgbuild` writes the Finder view settings directly, so no Finder or GUI session is needed. Keep `dmgbuild` at 1.6.7 or newer: earlier versions also wrote a background bookmark that newer Finder versions can ignore, which leaves the window plain with no background (reported upstream as dmgbuild issue 273).
 - The volume icon is a read-only copy of the app's own `AppIcon.icns`; no icon file is modified.
+- `remote-app/make-remote-dmg.sh` reuses these same files (`background.swift` with its own title and subtitle, `check-background.swift`, `settings.py`, the hash-pinned `requirements.txt`, installed into `remote-app/build/dmg-venv`) and runs the same checks (144 dpi, plates, arrow, Applications link, layout, volume icon, signature). Changing the icon positions or the plates therefore affects both images.
 
 ## Release checklist
 
@@ -77,7 +78,7 @@ The Remote app for macOS (`remote-app/`) ships from the same tag and the same wo
 
 | File | What it is |
 |---|---|
-| `Snapchat-Notify-Remote-<version>.dmg` and `.dmg.sha256` | The Remote app's disk image (plain drag-to-Applications; no plates layout). |
+| `Snapchat-Notify-Remote-<version>.dmg` and `.dmg.sha256` | The Remote app's disk image (same window design as the Snapchat Notify one, with its own title and the Remote icon). |
 | `Snapchat-Notify-Remote-<version>.zip` | Signed update archive. Needs the secret below. |
 | `appcast-remote.xml` | The Remote app's update feed. Its `SUFeedURL` is `https://github.com/masong1056/snapchat-notify/releases/latest/download/appcast-remote.xml`. |
 
