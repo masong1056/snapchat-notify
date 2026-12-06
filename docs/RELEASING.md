@@ -83,7 +83,7 @@ The Remote app for macOS (`remote-app/`) ships from the same tag and the same wo
 
 **One version.** `remote-app/Info.plist` must have exactly the same `CFBundleShortVersionString` and `CFBundleVersion` as `app/Info.plist`, and the tag must be `v<that version>`. The workflow fails before building anything if they differ. The Go core's `version` reports the same number (it is injected at build time). The CHANGELOG section for the version is used as the Remote update notes too.
 
-**Its own key.** The Remote app uses a separate Sparkle key pair so the two apps can never sign for each other. The public half is `SUPublicEDKey` in `remote-app/Info.plist` (it is a placeholder until you generate the key). The private half goes into the repository secret `SPARKLE_ED_PRIVATE_KEY_REMOTE` and is never committed, pasted or logged. `remote-app/make-remote-appcast.sh` hands it to `sign_update` on stdin, like the server script. Generate it once on a Mac (build once first, so SwiftPM fetches Sparkle's tools):
+**Its own key.** The Remote app uses a separate Sparkle key pair so the two apps can never sign for each other. The public half is `SUPublicEDKey` in `remote-app/Info.plist` (the real public key is set; it began as a placeholder). The private half goes into the repository secret `SPARKLE_ED_PRIVATE_KEY_REMOTE` and is never committed, pasted or logged. `remote-app/make-remote-appcast.sh` hands it to `sign_update` on stdin, like the server script. Generate it once on a Mac (build once first, so SwiftPM fetches Sparkle's tools):
 
 ```sh
 swift build --package-path remote-app
@@ -109,7 +109,7 @@ rm -P "$HOME/sparkle-remote-private.key"
 
 **What the workflow does in each case**
 
-* **Placeholder public key (the state today):** the Remote app is **not built or attached**; the run logs a warning and produces the Snapchat Notify release exactly as before. If the secret is set while the placeholder is still in `Info.plist`, the run fails (a mismatch that would ship an app that cannot verify its updates).
+* **Placeholder public key (not the case now; the real public key is in `remote-app/Info.plist`):** the Remote app is **not built or attached**; the run logs a warning and produces the Snapchat Notify release exactly as before. If the secret is set while the placeholder is still in `Info.plist`, the run fails (a mismatch that would ship an app that cannot verify its updates).
 * **Real public key, no secret:** the Remote DMG is built and attached; the Remote zip and `appcast-remote.xml` are skipped with a notice. Installed Remote apps would not be offered the update.
 * **Real public key and secret:** everything is attached.
 
