@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **License holder:** the copyright line in the `LICENSE` file now reads "Mason Geetings". The MIT terms are unchanged.
 - **Settings redesign:** the whole Settings page now matches the Updates and Remove-data cards: dark rounded cards with a yellow icon plate for Your setup, Watched people, Actions, Activity to watch, Monitoring alerts (Advanced), Updates and Remove data. Switches, text boxes, pop-up menus and buttons use the app's colours, and each action and person sits in its own raised panel. The Review changes window uses the same style. Looks only: every setting, check and confirmation works exactly as before, and no runtime update is needed.
 
 ## 1.3.0
