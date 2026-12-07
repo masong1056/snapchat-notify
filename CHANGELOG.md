@@ -4,6 +4,7 @@
 
 - **License holder:** the copyright line in the `LICENSE` file now reads "Mason Geetings". The MIT terms are unchanged.
 - **Settings redesign:** the whole Settings page now matches the Updates and Remove-data cards: dark rounded cards with a yellow icon plate for Your setup, Watched people, Actions, Activity to watch, Monitoring alerts (Advanced), Updates and Remove data. Switches, text boxes, pop-up menus and buttons use the app's colours, and each action and person sits in its own raised panel. The Review changes window uses the same style. Looks only: every setting, check and confirmation works exactly as before, and no runtime update is needed.
+- **Remote device key now lives in the Keychain:** Snapchat Notify Remote stores each device's private key in your macOS login Keychain (not synced to iCloud) instead of a private file. An existing key file is moved in the first time the app's core runs: it is saved, read back and checked, and only then overwritten and deleted, so your pairing keeps working. If the Keychain can't be used, the old file keeps working with a notice and the key is never regenerated or silently stored elsewhere. Forget removes the Keychain item. The pairing protocol, gateway and certificate pinning are unchanged. This affects the Remote app only; no runtime update is needed for Snapchat Notify.
 
 ## 1.3.0
 
