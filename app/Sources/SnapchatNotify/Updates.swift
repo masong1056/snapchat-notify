@@ -58,22 +58,18 @@ struct CheckForUpdatesButton: View {
 struct UpdatesSection: View {
     @EnvironmentObject private var updater: AppUpdater
     var body: some View {
-        AppSurface {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Updates").font(.headline)
-                if updater.isAvailable {
-                    Toggle("Check for updates automatically", isOn: Binding(
-                        get: { updater.automaticChecks }, set: { updater.setAutomaticChecks($0) }))
-                    Text("About once a day the app asks GitHub whether a newer version exists. Nothing is downloaded or installed until you choose Install, and the update must carry this app's signing key. The request is an ordinary web request, so GitHub sees your IP address; no names, settings or Snapchat data are sent.")
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    Button("Check now…") { updater.checkForUpdates() }
-                        .disabled(!updater.canCheckForUpdates)
-                    Text("An app update does not change the monitoring runtime already installed. If Advanced ▸ Diagnostics reports a difference afterwards, review the runtime update there.")
-                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                } else {
-                    Text("Updates are not available in this run (a test fixture or a build that is not packaged as an app). Install a new version from the Releases page on GitHub.")
-                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
+        SettingsCard(title: "Updates", symbol: "arrow.down.circle.fill") {
+            if updater.isAvailable {
+                Toggle("Check for updates automatically", isOn: Binding(
+                    get: { updater.automaticChecks }, set: { updater.setAutomaticChecks($0) }))
+                    .toggleStyle(VioletToggleStyle())
+                SettingsNote("About once a day the app asks GitHub whether a newer version exists. Nothing is downloaded or installed until you choose Install, and the update must carry this app's signing key. The request is an ordinary web request, so GitHub sees your IP address; no names, settings or Snapchat data are sent.")
+                Button("Check now…") { updater.checkForUpdates() }
+                    .buttonStyle(VioletButtonStyle(primary: true))
+                    .disabled(!updater.canCheckForUpdates)
+                SettingsNote("An app update does not change the monitoring runtime already installed. If Advanced ▸ Diagnostics reports a difference afterwards, review the runtime update there.")
+            } else {
+                SettingsNote("Updates are not available in this run (a test fixture or a build that is not packaged as an app). Install a new version from the Releases page on GitHub.")
             }
         }
     }

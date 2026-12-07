@@ -10,8 +10,8 @@ struct ShortcutPicker: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Picker("Shortcut", selection: Binding(
+            HStack(alignment: .bottom, spacing: 8) {
+                VioletLabeled("Shortcut") { Picker("Shortcut", selection: Binding(
                     get: { choices.contains(where: { $0.name == name && !$0.duplicate }) ? name : "" },
                     set: { if !$0.isEmpty { name = $0 } })) {
                     Text("Choose a Shortcut").tag("")
@@ -19,24 +19,24 @@ struct ShortcutPicker: View {
                         Text(choice.duplicate ? "\(choice.name) (name needs attention)" : choice.name)
                             .tag(choice.name).disabled(choice.duplicate)
                     }
-                }.disabled(loading || choices.isEmpty)
-                Button("Refresh") { Task { await load() } }.disabled(loading)
+                }.disabled(loading || choices.isEmpty) }
+                Button("Refresh") { Task { await load() } }
+                    .buttonStyle(VioletButtonStyle(compact: true))
+                    .padding(.bottom, 5)
+                    .disabled(loading)
             }
             if loading {
-                Text("Finding Shortcuts…").foregroundStyle(.secondary)
+                SettingsNote("Finding Shortcuts…")
             } else if unavailable {
-                Text("Couldn't list Shortcuts. Type the name below.").foregroundStyle(.orange)
+                SettingsNote("Couldn't list Shortcuts. Type the name below.", tone: .caution)
             } else if choices.isEmpty {
-                Text("No Shortcuts found. You can type a name below.").foregroundStyle(.secondary)
+                SettingsNote("No Shortcuts found. You can type a name below.")
             }
             if choices.contains(where: \.duplicate) {
-                Text("Some Shortcut names are duplicated or have spaces at the ends. Give them unique names without end spaces before choosing one.")
-                    .foregroundStyle(.orange)
+                SettingsNote("Some Shortcut names are duplicated or have spaces at the ends. Give them unique names without end spaces before choosing one.", tone: .caution)
             }
-            TextField("Or type the exact Shortcut name", text: $name)
-                .textFieldStyle(.roundedBorder)
-            Text("We can't verify that a Shortcut will run.")
-                .foregroundStyle(.secondary)
+            VioletField("Or type the exact Shortcut name", text: $name)
+            SettingsNote("We can't verify that a Shortcut will run.")
         }
         .task { await load() }
         .onChange(of: name) { updateAmbiguity() }

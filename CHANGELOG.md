@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Settings redesign:** the whole Settings page now matches the Updates and Remove-data cards: dark rounded cards with a yellow icon plate for Your setup, Watched people, Actions, Activity to watch, Monitoring alerts (Advanced), Updates and Remove data. Switches, text boxes, pop-up menus and buttons use the app's colours, and each action and person sits in its own raised panel. The Review changes window uses the same style. Looks only: every setting, check and confirmation works exactly as before, and no runtime update is needed.
+
 ## 1.3.0
 
 - **Version 1.3.0 (build 5), a coordinated release of Snapchat Notify and Snapchat Notify Remote for macOS.** The main change is that Snapchat Notify can now run several actions, Shortcuts or scripts, per person (below). Snapchat Notify Remote has no new features in this release; its version just moves with the pair. **Snapchat Notify needs a runtime update** after installing (the helper changed); the app offers it.

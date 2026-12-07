@@ -8,35 +8,38 @@ struct ActionsEditor: View {
     @Binding var shortcutAmbiguous: Bool
     @Binding var shortcutLoading: Bool
     let mode: InterfaceMode
-    let contentWidth: CGFloat
+    @Environment(\.colorScheme) private var scheme
     @State private var expanded: String?
     private let activityChoices = [("chat", "Chat"), ("snap", "Snap"), ("calling", "Calling"), ("missed_call", "Missed call")]
     private let shortcutFields = [("sender", "Sender name"), ("activity", "Type of activity"), ("time", "Time")]
 
     var body: some View {
-        Section("Actions") {
+        SettingsCard(title: "Actions", symbol: "bolt.fill",
+                     trailing: draft.actions.isEmpty ? nil : "\(draft.actions.count) of \(TriggerAction.maximum)") {
             note("Each action is an Apple Shortcut or a script on this Mac. When someone you watch is active, every matching action runs. Actions are set up here only; nothing from Snapchat is ever typed into a command.")
-            if draft.actions.isEmpty { Text("No actions yet.").foregroundStyle(.secondary) }
+            if draft.actions.isEmpty { note("No actions yet.") }
             ForEach($draft.actions) { $action in
                 actionCard($action)
             }
-            HStack {
-                Button("Add Shortcut") { add(.shortcut) }
-                Button("Add script") { add(.script) }
-            }.disabled(draft.actions.count >= TriggerAction.maximum)
+            HStack(spacing: 10) {
+                Button { add(.shortcut) } label: { Label("Add Shortcut", systemImage: "plus") }
+                Button { add(.script) } label: { Label("Add script", systemImage: "plus") }
+            }
+            .buttonStyle(VioletButtonStyle())
+            .disabled(draft.actions.count >= TriggerAction.maximum)
             if draft.actions.count >= TriggerAction.maximum {
                 note("You can have up to \(TriggerAction.maximum) actions.")
             }
             if !draft.actions.isEmpty && (!draft.triggerEnabled || draft.triggerDryRun) {
-                Text(draft.triggerDryRun && draft.triggerEnabled ?
+                SettingsNote(draft.triggerDryRun && draft.triggerEnabled ?
                      "Test mode is on: actions are recorded but not run. Turn them on to run for real." :
-                     "Actions are off. Turn them on to run them for real.")
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+                     "Actions are off. Turn them on to run them for real.", tone: .caution)
                 Button("Turn on actions") {
                     draft.triggerEnabled = draft.actions.contains(where: \.enabled)
                     draft.triggerDryRun = false
-                }.disabled(!draft.actions.contains(where: \.enabled))
+                }
+                .buttonStyle(VioletButtonStyle(primary: true))
+                .disabled(!draft.actions.contains(where: \.enabled))
             } else if !draft.actions.isEmpty {
                 note(draft.targets.contains(where: { $0.enabled && $0.confirmed }) ?
                      "Actions are on for matching activity." :
@@ -47,9 +50,7 @@ struct ActionsEditor: View {
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: max(0, contentWidth - 180), alignment: .leading)
+        SettingsNote(text)
     }
 
     private func add(_ kind: TriggerAction.Kind) {
@@ -66,20 +67,33 @@ struct ActionsEditor: View {
     @ViewBuilder private func actionCard(_ action: Binding<TriggerAction>) -> some View {
         let value = action.wrappedValue
         let open = expanded == value.id
-        AppSurface {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Image(systemName: value.kind == .shortcut ? "bolt" : "terminal")
+        let palette = VioletPalette.forScheme(scheme)
+        SettingsInset {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: value.kind == .shortcut ? "bolt.fill" : "terminal.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Color(violetRGB: palette.accent))
+                        .frame(width: 24, height: 24)
+                        .background(Color(violetRGB: palette.surface), in: RoundedRectangle(cornerRadius: 7))
+                        .accessibilityHidden(true)
                     Toggle(value.title.isEmpty ? (value.kind == .shortcut ? "New Shortcut action" : "New script action") : value.title,
                            isOn: action.enabled)
-                    Spacer()
+                        .toggleStyle(VioletToggleStyle())
+                }
+                Text(summary(value)).font(.system(size: 12)).foregroundStyle(Color(violetRGB: palette.secondary))
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
                     Button(open ? "Done" : "Edit") { expanded = open ? nil : value.id }
+                        .buttonStyle(VioletButtonStyle(compact: true))
                     Button("Remove") { remove(value.id) }
+                        .buttonStyle(VioletButtonStyle(compact: true))
                         .accessibilityLabel("Remove \(value.title.isEmpty ? "action" : value.title)")
                 }
-                Text(summary(value)).font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                if open { editor(action) }
+                if open {
+                    Divider().overlay(Color(violetRGB: palette.hairline))
+                    editor(action)
+                }
             }
         }
     }
@@ -93,29 +107,34 @@ struct ActionsEditor: View {
 
     @ViewBuilder private func editor(_ action: Binding<TriggerAction>) -> some View {
         let kind = action.wrappedValue.kind
-        TextField("Name (shown in this list)", text: action.label).textFieldStyle(.roundedBorder)
+        VioletField("Name (shown in this list)", text: action.label)
         if kind == .shortcut {
             ShortcutPicker(name: action.shortcut, ambiguous: $shortcutAmbiguous, loading: $shortcutLoading)
         } else {
-            HStack {
-                TextField("Full path to the script file", text: action.script).textFieldStyle(.roundedBorder)
+            HStack(alignment: .bottom, spacing: 8) {
+                VioletField("Full path to the script file", text: action.script)
                 Button("Choose…") { if let path = chooseScript() { action.wrappedValue.script = path } }
+                    .buttonStyle(VioletButtonStyle(compact: true))
+                    .padding(.bottom, 5)
             }
             if let warning = ScriptSafety.warning(for: action.wrappedValue.script) {
-                Text(warning).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                SettingsNote(warning, tone: .caution)
             }
             note("The script is run directly, with no shell and no arguments. It must be a file you own, marked as runnable, that others cannot change. It gets only a few safe settings (such as the type of activity and the time) as environment variables, and message text is never included.")
         }
-        Picker("Runs for", selection: action.person) {
-            Text("Everyone you watch").tag("")
-            ForEach(Array(draft.targets.enumerated()), id: \.offset) { index, person in
-                if !person.uuid.isEmpty { Text(WatchedPeople.label(for: person, index: index)).tag(person.uuid.lowercased()) }
+        VioletLabeled("Runs for") {
+            Picker("Runs for", selection: action.person) {
+                Text("Everyone you watch").tag("")
+                ForEach(Array(draft.targets.enumerated()), id: \.offset) { index, person in
+                    if !person.uuid.isEmpty { Text(WatchedPeople.label(for: person, index: index)).tag(person.uuid.lowercased()) }
+                }
             }
         }
         note("People you have just added can be chosen after you save and apply them.")
         Toggle("Use the main list of activity", isOn: Binding(
             get: { action.wrappedValue.eventTypes == nil },
             set: { action.wrappedValue.eventTypes = $0 ? nil : draft.eventTypes }))
+            .toggleStyle(VioletToggleStyle())
         if let types = action.wrappedValue.eventTypes {
             ForEach(activityChoices, id: \.0) { type, label in
                 Toggle(label, isOn: Binding(get: { types.contains(type) }, set: { on in
@@ -124,6 +143,7 @@ struct ActionsEditor: View {
                     if !on { next.removeAll { $0 == type } }
                     action.wrappedValue.eventTypes = next
                 }))
+                .toggleStyle(VioletToggleStyle())
             }
         }
         if kind == .shortcut {
@@ -139,7 +159,7 @@ struct ActionsEditor: View {
             note("Off by default. The name comes from a notification and may not identify the person.")
         }
         if mode == .advanced {
-            TextField("Time limit in seconds (empty uses the main limit)", text: Binding(
+            VioletField("Time limit in seconds (empty uses the main limit)", text: Binding(
                 get: { action.wrappedValue.timeoutSeconds.map(String.init) ?? "" },
                 set: { action.wrappedValue.timeoutSeconds = Int($0.trimmingCharacters(in: .whitespaces)) }))
         }
@@ -150,6 +170,7 @@ struct ActionsEditor: View {
             if on && !action.wrappedValue.inputFields.contains(field) { action.wrappedValue.inputFields.append(field) }
             if !on { action.wrappedValue.inputFields.removeAll { $0 == field } }
         }))
+        .toggleStyle(VioletToggleStyle())
     }
 
     private func chooseScript() -> String? {
