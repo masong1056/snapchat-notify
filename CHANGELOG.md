@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
+
+- **Version 1.3.0 (build 5), a coordinated release of Snapchat Notify and Snapchat Notify Remote for macOS.** The main change is that Snapchat Notify can now run several actions, Shortcuts or scripts, per person (below). Snapchat Notify Remote has no new features in this release; its version just moves with the pair. **Snapchat Notify needs a runtime update** after installing (the helper changed); the app offers it.
+
+- **Windows and Linux: coming later (not available yet).** Snapchat Notify Remote is available for macOS only for now. No date is promised.
 
 - **Settings redesign:** the whole Settings page now matches the Updates and Remove-data cards: dark rounded cards with a yellow icon plate for Your setup, Watched people, Actions, Activity to watch, Monitoring alerts (Advanced), Updates and Remove data. Switches, text boxes, pop-up menus and buttons use the app's colours, and each action and person sits in its own raised panel. The Review changes window uses the same style. Looks only: every setting, check and confirmation works exactly as before, and no runtime update is needed.
 - **Multiple actions, and scripts are back:** Settings now has an **Actions** list. Each action is an Apple Shortcut or a script on this Mac (up to 10), with its own name, person (everyone you watch or one saved person), activity types, input details and, in Advanced, time limit, mirroring the commands in Snapchat Notify Remote. Every matching action runs, so one person can trigger several. An older single Shortcut and/or script is shown as ordinary actions and keeps working exactly as before until you change the actions. Scripts run directly (no shell, no arguments) with a small fixed environment (`SNAP_SENDER` only if you opt in), and are refused, and recorded as a failure, unless you own them, they are runnable and others cannot change them or their folder. Shortcut names and script paths stay out of logs, review text and exported settings. The cooldown stays shared per person and activity; Activity shows the kind (Shortcut or Script) but not which action. **Needs a runtime update** to reach an existing install (the helper changed); until then an old helper rejects a config with actions and the app says so. See [`docs/USER-GUIDE.md`](docs/USER-GUIDE.md) and [`docs/REFERENCE.md`](docs/REFERENCE.md).
