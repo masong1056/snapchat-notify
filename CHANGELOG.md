@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.3.1
+
+- **Version 1.3.1 (build 6), a coordinated release of Snapchat Notify and Snapchat Notify Remote for macOS.** Snapchat Notify gets a redesigned Settings page and Snapchat Notify Remote now keeps its device key in the Keychain (both below). **No runtime update is needed**; the helper did not change.
+
+- **Windows and Linux: coming later (not available yet).** Snapchat Notify Remote is available for macOS only for now. No date is promised.
 
 - **License holder:** the copyright line in the `LICENSE` file now reads "Mason Geetings". The MIT terms are unchanged.
 - **Settings redesign:** the whole Settings page now matches the Updates and Remove-data cards: dark rounded cards with a yellow icon plate for Your setup, Watched people, Actions, Activity to watch, Monitoring alerts (Advanced), Updates and Remove data. Switches, text boxes, pop-up menus and buttons use the app's colours, and each action and person sits in its own raised panel. The Review changes window uses the same style. Looks only: every setting, check and confirmation works exactly as before, and no runtime update is needed.
