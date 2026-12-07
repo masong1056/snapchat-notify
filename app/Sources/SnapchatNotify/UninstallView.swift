@@ -5,18 +5,14 @@ struct UninstallSection: View {
     @EnvironmentObject private var model: AppModel
     @State private var showReview = false
     var body: some View {
-        AppSurface {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Remove Snapchat Notify data").font(.headline)
-                Text("Stop monitoring and remove this app's local setup. The app itself will stay.")
-                    .foregroundStyle(.secondary)
-                if !model.managedUninstallAvailable {
-                    Text("Removal is available only for managed installations. Your older setup must be reviewed manually.")
-                        .foregroundStyle(.secondary)
-                }
-                Button("Review removal…") { showReview = true }
-                    .disabled(model.busy || model.contactsLoading || model.migrationBlocked || model.fixtureMode || !model.managedUninstallAvailable)
+        SettingsCard(title: "Remove Snapchat Notify data", symbol: "trash.fill") {
+            SettingsNote("Stop monitoring and remove this app's local setup. The app itself will stay.")
+            if !model.managedUninstallAvailable {
+                SettingsNote("Removal is available only for managed installations. Your older setup must be reviewed manually.")
             }
+            Button("Review removal…") { showReview = true }
+                .buttonStyle(VioletButtonStyle())
+                .disabled(model.busy || model.contactsLoading || model.migrationBlocked || model.fixtureMode || !model.managedUninstallAvailable)
         }
         .sheet(isPresented: $showReview) {
             UninstallReviewView(isPresented: $showReview)

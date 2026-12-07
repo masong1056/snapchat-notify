@@ -60,6 +60,7 @@ struct VioletButtonStyle: ButtonStyle {
     @Environment(\.isFocused) private var focused
     @Environment(\.colorSchemeContrast) private var contrast
     var primary = false
+    var compact = false
 
     func makeBody(configuration: Configuration) -> some View {
         let palette = VioletPalette.forScheme(scheme)
@@ -69,10 +70,10 @@ struct VioletButtonStyle: ButtonStyle {
         let border = primary && enabled ? palette.onAction : palette.controlBorder
         let focus = primary && enabled ? palette.onAction : palette.accent
         configuration.label
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: compact ? 12 : 13, weight: .semibold))
             .foregroundStyle(Color(violetRGB: foreground))
-            .padding(.horizontal, 15)
-            .padding(.vertical, 8)
+            .padding(.horizontal, compact ? 11 : 15)
+            .padding(.vertical, compact ? 5 : 8)
             .background(Color(violetRGB: fill), in: Capsule())
             .overlay {
                 Capsule().strokeBorder(Color(violetRGB: focused ? focus : border),
