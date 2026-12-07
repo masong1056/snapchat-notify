@@ -19,7 +19,7 @@ Status: **preview, not released.** Protocol and safety rules are in [`docs/REMOT
 * The server never sends command text; only an event kind and a person id. What runs is only what you added here.
 * Commands run without a shell unless you chose "Shell line", and arguments are passed one by one, never joined into a string.
 * The pairing code is a one-time code and is passed to the bundled core as a command argument for the few seconds pairing runs (it also needs the owner's approval, and it expires). No code, key or fingerprint is logged.
-* The device key is a private file (0600 in a 0700 folder) in `~/Library/Application Support/SnapchatNotifyRemote/`. **It is not in the Keychain yet.**
+* The device key is kept in your login Keychain (not synced to iCloud). A key file from an earlier version in `~/Library/Application Support/SnapchatNotifyRemote/` is moved in automatically the first time the app's core runs, and your pairing keeps working. If the Keychain can't be used, the old file keeps working and nothing is regenerated.
 
 ## Build
 

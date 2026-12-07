@@ -25,7 +25,7 @@ Status: **preview, not released.** The macOS app ([`remote-app/`](../remote-app/
 
 ## Honest limits
 
-* The device key is stored in a `0600` file in the config folder for now. Moving it to the Keychain (macOS) is not done yet; the file is private to your user.
+* On macOS the device key is stored in your login Keychain (item `com.snapchat-notify.remote.device-key`, not synced to iCloud). An older install's `device.key` file is moved into the Keychain the first time any command runs: the key is saved, read back and compared, and only then is the file overwritten and deleted. If the Keychain can't be used, an existing key file keeps working and a notice is printed to stderr; a new key is never created behind your back and the key is never regenerated. `forget` removes the Keychain item and any file. On other systems the key stays in a `0600` file in the config folder. Set `SNAPCHAT_NOTIFY_REMOTE_KEY_STORE=file` to choose the file on purpose (headless machines, tests).
 * Only tested against the Snapchat Notify Node gateway on loopback (a real gateway process, not a mock) and against local test servers. A real Tailscale network, Windows and Linux machines, and live Snapchat events are **not** tested.
 
 ## Build and test

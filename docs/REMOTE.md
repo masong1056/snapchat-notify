@@ -12,7 +12,7 @@ Nothing is sent and nothing listens unless **you** turn it on. Detection, histor
 
 * A separate background process (the **gateway**, its own LaunchAgent `com.snapchat-notify.remote`) listens for HTTPS connections **only on this Mac's Tailscale address** (100.64.0.0/10). It never binds to `0.0.0.0`, a LAN address or `localhost`, and never uses Tailscale Funnel. If Tailscale is not running it waits and retries.
 * The watcher hands the gateway each qualifying event over a **private Unix socket** (permissions 0600, in your own data folder). The gateway forwards it to connected devices over **Server-Sent Events** (a long-lived HTTPS response).
-* Each device has its **own Ed25519 key**. Every request is signed; the server stores only public keys.
+* Each device has its **own Ed25519 key**. Every request is signed; the server stores only public keys. On a Mac the Remote app keeps the device's private key in the login Keychain (earlier versions kept a private file and it is moved in automatically; see the [Remote app README](../remote-app/README.md)).
 * Pairing needs a short-lived **code** you read on this Mac **and** your **approval** on this Mac. **Forget Device** removes a device and closes its connection within seconds.
 
 ## What is sent, and what is never sent

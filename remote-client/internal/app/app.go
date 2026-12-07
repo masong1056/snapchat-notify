@@ -25,7 +25,17 @@ type App struct {
 	Goos  string
 }
 
+// New keeps the device key in a private file inside dir (used by tests and other systems).
 func New(dir string) *App { return &App{Store: &store.Store{Dir: dir}, Goos: runtime.GOOS} }
+
+// NewForDevice is what the real command uses: on macOS the device key lives in the Keychain, and notices (such as a
+// key that could not be moved yet) go to warn.
+func NewForDevice(dir string, warn func(string)) *App {
+	a := New(dir)
+	a.Store.Vault = store.DefaultVault(dir)
+	a.Store.Warn = warn
+	return a
+}
 
 func (a *App) identity() (client.Identity, store.Config, error) {
 	config, err := a.Store.Load()

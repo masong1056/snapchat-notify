@@ -65,7 +65,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	rest := global.Args()
-	a := app.New(*dir)
+	a := app.NewForDevice(*dir, func(message string) { fmt.Fprintln(stderr, "Notice:", message) })
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := dispatch(ctx, a, rest[0], rest[1:], stdout); err != nil {
