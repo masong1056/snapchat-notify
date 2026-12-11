@@ -58,6 +58,8 @@ final class AppModel: ObservableObject {
     @Published var autoRuntime: AutoRuntimeNotice?
     private var autoRuntimeConcluded = false
     private var autoRuntimeLastCheck = Date.distantPast
+    private var autoRuntimeChecks = 0
+    @Published var autoRuntimeStatus = "Not checked yet in this session."
     @Published var discoveryUnavailable = false
     @Published var navigationRequest: AppSection?
     @Published var modeRequest: InterfaceMode?
@@ -365,20 +367,38 @@ final class AppModel: ObservableObject {
     /// manual runtime update (backup, validation, swap, health check, rollback). It never runs during setup, a
     /// pending recovery or another operation, and tries at most once per bundled runtime.
     func autoUpdateRuntimeIfNeeded() async {
-        guard !autoRuntimeConcluded, !busy, !contactsLoading, !fixtureMode, !migrationBlocked,
-              !profileAwaitingSignIn, !setupAwaitingSignIn, !setupFinishing, let checkout,
-              LaunchctlClient(checkout: checkout).isManaged,
-              let resources = Bundle.main.resourceURL, let build = AppBuild.number,
-              Date().timeIntervalSince(autoRuntimeLastCheck) >= 60 else { return }
-        guard case .existing = installationAssessment else { return }
+        guard !autoRuntimeConcluded, !fixtureMode else { return }
+        guard let checkout, LaunchctlClient(checkout: checkout).isManaged else {
+            autoRuntimeStatus = "Not applicable: no managed setup is selected."
+            return
+        }
+        guard let resources = Bundle.main.resourceURL, let build = AppBuild.number else {
+            autoRuntimeStatus = "Not applicable: this copy of the app has no build number (a development run)."
+            return
+        }
+        guard case .existing = installationAssessment else {
+            autoRuntimeStatus = "Waiting: the setup is not complete or needs review."
+            return
+        }
+        if migrationBlocked { autoRuntimeStatus = "Waiting: an earlier update or move needs recovery first."; return }
+        if profileAwaitingSignIn || setupAwaitingSignIn || setupFinishing {
+            autoRuntimeStatus = "Waiting: setup or a Chrome profile switch is not finished."
+            return
+        }
+        if busy || contactsLoading { autoRuntimeStatus = "Waiting: another operation is running; it will check again."; return }
+        guard Date().timeIntervalSince(autoRuntimeLastCheck) >= 60 else { return }
         autoRuntimeLastCheck = Date()
         busy = true
         let bundle = resources.appendingPathComponent("runtime")
         let version = AppBuild.version
-        let outcome: AutoRuntimeOutcome = await Task.detached(priority: .utility) {
+        // Same priority as the manual update: its health probe waits on another task and must not be starved.
+        let report: AutoRuntimeReport = await Task.detached(priority: .userInitiated) {
             AutoRuntimeUpdater(service: LiveMigrationChecks().runtimeUpdateService(), appBuild: build, appVersion: version)
-                .run(bundled: bundle)
+                .evaluate(bundled: bundle)
         }.value
+        let outcome = report.outcome
+        autoRuntimeChecks += 1
+        autoRuntimeStatus = "\(report.reason) (check \(autoRuntimeChecks), \(Date().formatted(date: .omitted, time: .shortened)))"
         if outcome != .notReady { autoRuntimeConcluded = true }
         var attempted = false
         switch outcome {
@@ -1691,6 +1711,7 @@ struct DiagnosticsView: View {
                 Text("macOS \(ProcessInfo.processInfo.operatingSystemVersionString)")
                 if let checkout = model.checkout, LaunchctlClient(checkout: checkout).isManaged {
                     Text(runtimeStatus(checkout))
+                    Text("Automatic helper update: \(model.autoRuntimeStatus)").textSelection(.enabled)
                 }
                 Text("Refreshed: \(dateText(model.refreshedAt))")
                 ForEach(model.status?.diagnostics ?? [], id: \.self) { Text($0).foregroundStyle(.orange) }
