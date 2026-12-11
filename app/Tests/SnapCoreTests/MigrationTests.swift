@@ -9,13 +9,18 @@ private final class MigrationRunner: CommandRunning {
     var loaded = Set(Agent.allCases.map(\.rawValue))
     var calls: [String] = []
     var failNext: String?
+    /// Simulates a slow shutdown: `launchctl bootout` is killed by its timeout, but launchd still finishes the teardown.
+    var timedOutBootouts = 0
     init(home: URL) { self.home = home }
     func run(_ executable: String, _ arguments: [String], timeout: TimeInterval) throws -> Int32 {
         let action = arguments[0]
         if action == "print" { return arguments[1].hasPrefix("gui/") ? 0 : 1 }
         calls.append(action + ":" + (arguments.last ?? ""))
         if failNext == action { failNext = nil; return 1 }
-        if action == "bootout" { loaded.remove(String(arguments[1].split(separator: "/").last!)) }
+        if action == "bootout" {
+            loaded.remove(String(arguments[1].split(separator: "/").last!))
+            if timedOutBootouts > 0 { timedOutBootouts -= 1; throw ControlError.timedOut("A local command timed out.") }
+        }
         if action == "bootstrap" {
             let label = URL(fileURLWithPath: arguments[2]).deletingPathExtension().lastPathComponent
             loaded.insert(label)
@@ -1116,12 +1121,12 @@ final class MigrationTests: XCTestCase {
         let update = RuntimeUpdateService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
             verifyStopped: { _ in
                 stops += 1
-                if stops == 2 { throw MigrationError.failed("simulated recovery interruption") }
+                if stops >= 2 { throw MigrationError.failed("simulated recovery interruption") }
             },
             verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in }, requireHealthy: { _ in },
             checkpoint: { point in
                 if point == "plist-\(Agent.chrome.rawValue)" { throw MigrationError.failed("simulated switch interruption") }
-            })
+            }, pause: { _ in })
         XCTAssertThrowsError(try update.update(bundled: next, approved: update.preview(bundled: next)))
         XCTAssertEqual(try update.journal()?.state, "pending")
         try updater(f).recover()
@@ -1433,5 +1438,82 @@ final class MigrationTests: XCTestCase {
         XCTAssertEqual(sleeps, 0)
         XCTAssertTrue(report.reason.hasPrefix("Waiting:"))
         XCTAssertEqual(finalizing.state.phase, .failed)
+    }
+
+    // MARK: Fresh 1.3.2 install updated to the bundled helper on a slow machine
+
+    private func slowUpdater(_ f: Fixture, stopFailures: Int, pause: @escaping (TimeInterval) -> Void = { _ in },
+                             progress: UpdateProgressReporter = UpdateProgressReporter()) -> AutoRuntimeUpdater {
+        var calls = 0
+        let service = RuntimeUpdateService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] },
+                                           verifyStopped: { _ in
+                                               calls += 1
+                                               if calls <= stopFailures { throw MigrationError.failed("Prior watcher or Chrome processes did not stop within 45 seconds.") }
+                                           },
+                                           verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in }, requireHealthy: { _ in },
+                                           progress: progress, pause: pause)
+        return AutoRuntimeUpdater(service: service, appBuild: 10, appVersion: "1.3.5")
+    }
+
+    func testSlowChromeShutdownTimingOutBootoutDoesNotFailTheUpdate() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        f.runner.timedOutBootouts = 2
+        XCTAssertEqual(slowUpdater(f, stopFailures: 0).run(bundled: next), .updated)
+        XCTAssertEqual(try installedManifest(f), try Data(contentsOf: next.appendingPathComponent("manifest.json")))
+    }
+
+    func testTransientStopFailureIsRestoredByRetryingAndReportsWhereItStopped() throws {
+        // The first stop check fails (slow shutdown) and so does the first restore attempt; the second restore works.
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let old = try installedManifest(f)
+        var pauses = 0
+        let finalizing = FinalizingUpdate(version: "1.3.5")
+        let auto = slowUpdater(f, stopFailures: 2, pause: { _ in pauses += 1 }, progress: finalizing.progress)
+        let report = finalizing.run(updater: auto, bundled: next)
+        XCTAssertEqual(report.outcome, .failed(rolledBack: true))
+        XCTAssertEqual(pauses, 1)
+        XCTAssertEqual(try updater(f).journal()?.state, "rolled_back")
+        XCTAssertEqual(try installedManifest(f), old)
+        XCTAssertTrue(report.reason.contains("while stopping agents: the old processes did not stop in time"), report.reason)
+        XCTAssertTrue(finalizing.state.message.contains("It stopped while stopping agents"))
+        XCTAssertFalse(report.reason.contains(f.home.path))
+    }
+
+    func testRestoreThatKeepsFailingNamesTheStageAndTheRestoreProblem() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        var pauses = 0
+        let finalizing = FinalizingUpdate(version: "1.3.5")
+        let auto = slowUpdater(f, stopFailures: 99, pause: { _ in pauses += 1 }, progress: finalizing.progress)
+        let report = finalizing.run(updater: auto, bundled: next)
+        XCTAssertEqual(report.outcome, .failed(rolledBack: false))
+        XCTAssertEqual(pauses, RuntimeUpdateService.recoveryAttempts - 1)
+        XCTAssertEqual(try updater(f).journal()?.state, "pending")
+        XCTAssertTrue(report.reason.hasPrefix("Failed: the update was interrupted while stopping agents"), report.reason)
+        XCTAssertTrue(report.reason.contains("restoring then stopped because the old processes did not stop in time"), report.reason)
+        XCTAssertTrue(finalizing.state.message.contains("Use Recover runtime update"))
+        XCTAssertTrue(finalizing.state.message.contains("It stopped while stopping agents"))
+        // The manual Recover action still finishes the restore once the machine has caught up.
+        try slowUpdater(f, stopFailures: 0).service.recover()
+        XCTAssertEqual(try updater(f).journal()?.state, "rolled_back")
+    }
+
+    func testFailureBeforeAnythingChangesIsDescribedByStage() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let reporter = UpdateProgressReporter()
+        let service = RuntimeUpdateService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] }, verifyStopped: { _ in },
+                                           verifyStarted: { _,_,_ in }, validateConfig: { _,_,_ in throw ValidationFailure(code: "x", message: "/private/path", exitCode: 1, stdoutSummary: "", stderrSummary: "") },
+                                           requireHealthy: { _ in }, progress: reporter)
+        let report = AutoRuntimeUpdater(service: service, appBuild: 10, appVersion: "1.3.5").evaluate(bundled: next)
+        XCTAssertEqual(report.outcome, .failed(rolledBack: true))
+        XCTAssertTrue(report.reason.contains("the configuration check failed"), report.reason)
+        XCTAssertFalse(report.reason.contains("/private/path"))
     }
 }

@@ -76,7 +76,7 @@ public struct LiveMigrationChecks {
     func captureProcesses(_ source: URL, _ destination: URL, tolerateUpdatedChrome: Bool) throws -> [Int32] {
         var pids = [WatcherSnapshot(checkout: source).pid, WatcherSnapshot(checkout: destination).pid]
             .compactMap { $0 }.filter { $0 > 0 && StateReader.processLiveness($0) == .available }
-        let (status, output) = try runner.capture("/usr/sbin/lsof", ["-nP", "-t", "-iTCP@127.0.0.1:9222", "-sTCP:LISTEN"], timeout: 5)
+        let (status, output) = try runner.capture("/usr/sbin/lsof", ["-nP", "-t", "-iTCP@127.0.0.1:9222", "-sTCP:LISTEN"], timeout: 20)
         if status == 0 {
             let values = output.split(whereSeparator: \.isWhitespace).compactMap { Int32($0) }
             guard values.count == 1, let pid = values.first else {

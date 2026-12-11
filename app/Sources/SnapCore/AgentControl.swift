@@ -218,10 +218,10 @@ public struct LaunchctlClient: AgentClient {
         return args[0]
     }
     public func loaded(_ agent: Agent) throws -> Bool {
-        guard try runner.run("/bin/launchctl", ["print", domain], timeout: 5) == 0 else {
+        guard try runner.run("/bin/launchctl", ["print", domain], timeout: 15) == 0 else {
             throw ControlError.unavailable("The logged-in GUI launchd session is unavailable.")
         }
-        let (status, output) = try runner.capture("/bin/launchctl", ["print", "\(domain)/\(agent.rawValue)"], timeout: 5)
+        let (status, output) = try runner.capture("/bin/launchctl", ["print", "\(domain)/\(agent.rawValue)"], timeout: 15)
         guard status == 0 else { return false }
         let expected = "path = \(plist(agent).path)"
         guard output.split(separator: "\n").contains(where: { $0.trimmingCharacters(in: .whitespaces) == expected }) else {
@@ -238,10 +238,25 @@ public struct LaunchctlClient: AgentClient {
     }
     public func bootout(_ agent: Agent) throws {
         guard try installed(agent) else { throw ControlError.unavailable("Agent ownership cannot be verified.") }
-        guard try runner.run("/bin/launchctl", ["bootout", "\(domain)/\(agent.rawValue)"], timeout: 10) == 0 else {
-            throw ControlError.failed("Could not stop \(agent.rawValue).")
+        // launchd waits for the process to exit (a busy Chrome on a slow Mac can take longer than ten seconds), and
+        // killing `launchctl` on a timeout does not cancel the teardown. So a timeout is followed by waiting for the
+        // agent to really be gone instead of being reported as a failure.
+        let status: Int32?
+        do { status = try runner.run("/bin/launchctl", ["bootout", "\(domain)/\(agent.rawValue)"], timeout: Self.bootoutTimeout) }
+        catch ControlError.timedOut { status = nil }
+        if status == 0 { return }
+        if status == nil {
+            let deadline = Date().addingTimeInterval(Self.teardownWait)
+            repeat {
+                if (try? loaded(agent)) == false { return }
+                Thread.sleep(forTimeInterval: 0.5)
+            } while Date() < deadline
+            throw ControlError.timedOut("Stopping \(agent.rawValue) took too long.")
         }
+        guard (try? loaded(agent)) == false else { throw ControlError.failed("Could not stop \(agent.rawValue).") }
     }
+    static let bootoutTimeout: TimeInterval = 40
+    static let teardownWait: TimeInterval = 60
     public func kickstart(_ agent: Agent) throws {
         guard try installed(agent) else { throw ControlError.unavailable("Agent ownership cannot be verified.") }
         try verifyExecution()
