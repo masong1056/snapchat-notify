@@ -29,7 +29,15 @@ The app is ad-hoc signed and not notarized. On macOS 15, use **System Settings �
 
 ## Chrome shows "Aw, Snap! Error code: 5"
 
-Seen once on a fresh virtual machine. A mitigation (waiting for the page to finish loading before attaching) was added and one later run succeeded, which does not prove it cannot recur. If it appears, reload the page or use **Restart** in the app. The cause is not established.
+This is **Chrome's** "Aw, Snap!" page: the Snapchat tab in the app's private Chrome crashed (its renderer process died). It is not the same as the generic **error 5** that macOS can show on the very first launch of the app (see [the Gatekeeper entry](#gatekeeper-blocks-the-app-or-the-first-launch-fails) above), which has nothing to do with Chrome.
+
+What was seen: on one Intel Mac with 16 GB the tab crashed again and again, even after reload, a new tab and **Restart**, while your normal Chrome was fine. The crashes stopped after the private Chrome's browser cache folders were moved aside. The root cause is not established; stale cached data in the private profile is the working explanation. A mitigation (waiting for the page to finish loading before attaching) was also added earlier for a one-off crash on a fresh virtual machine.
+
+**Automatic recovery (version 1.3.2 and later, needs a [runtime update](USER-GUIDE.md#7-updating)).** If the Snapchat tab crashes, the watcher reloads it once. If it crashes again within ten minutes, the watcher stops the private Chrome, moves these cache folders into a timestamped folder under `~/Library/Application Support/SnapchatNotify/cache-backups/` (`Service Worker`, `GPUCache`, `Code Cache`, `Cache`, `GrShaderCache`, `ShaderCache`), and starts Chrome again. Nothing is deleted, and cookies, Local Storage and your Snapchat sign-in are not touched, so you should stay signed in. Recovery runs at most once per 30 minutes and three times a day so it cannot loop. The Overview shows "Snapchat tab crashed (Error 5) - recovered", or says that recovery did not complete or is paused. It only works for the app's own managed Chrome profile and refuses if it cannot verify that the Chrome service belongs to the app.
+
+**Manual.** In Advanced, open Diagnostics and choose **Clear browser cache…**. It stops monitoring, moves the same folders into a backup folder, and starts monitoring again. This also works on an install that has not had the runtime update.
+
+Notes: the service worker is rebuilt the next time Snapchat Web loads, so the first notification after a recovery can take a moment to arrive. The backups can be large; once the tab is stable you can delete old folders in `cache-backups` yourself, the app never does. If recovery says it did not complete, choose **Restart**, then try **Clear browser cache…**. If the crashes continue, quit the app's Chrome and check that your Mac has free memory and disk space. Real crashes have only been reproduced on one Mac, so tell us if recovery does not help.
 
 ## macOS says "node" was prevented from modifying apps
 

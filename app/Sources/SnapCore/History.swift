@@ -76,7 +76,9 @@ private func healthLabel(_ value: String) -> String {
         "alert-started": "Gap alert started", "alert-dry-run": "Gap alert dry run",
         "alert-success": "Gap alert completed", "alert-failure": "Gap alert failed",
         "alert-timeout": "Gap alert timed out", "alert-queued": "Gap alert queued",
-        "alert-superseded": "Queued gap alert superseded", "alert-skipped-cooldown": "Gap alert skipped"
+        "alert-superseded": "Queued gap alert superseded", "alert-skipped-cooldown": "Gap alert skipped",
+        "page-crashed": "Snapchat tab crashed", "browser-cache-recovered": "Browser cache moved aside after crashes",
+        "browser-recovery-failed": "Browser crash recovery did not complete"
     ]
     return labels[value] ?? "Other monitor health record"
 }

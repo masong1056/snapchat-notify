@@ -12,7 +12,8 @@ const HEALTH = new Set(["cdp-connected", "target-attached", "hook-installed", "h
   "invalid-hook-report", "hook-report-failed", "disconnected", "history-error", "watcher-stopped",
   "watcher-started", "watcher-restarted", "gap-started", "gap-down", "gap-recovered", "gap-reason-changed",
   "alert-started", "alert-dry-run", "alert-success", "alert-failure", "alert-timeout",
-  "alert-queued", "alert-superseded", "alert-skipped-cooldown"]);
+  "alert-queued", "alert-superseded", "alert-skipped-cooldown",
+  "page-crashed", "browser-cache-recovered", "browser-recovery-failed"]);
 const HOOKS = new Set(["page-notification", "page-show-notification", "worker-show-notification"]);
 const IDENTITIES = new Set(["uuid-candidate", "display-name", "unconfirmed"]);
 const TRIGGER_STATUSES = new Set(["started", "dry_run", "success", "failure", "timeout",

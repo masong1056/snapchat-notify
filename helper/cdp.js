@@ -17,7 +17,7 @@ function appPage(info) {
 
 class CdpWatcher {
   constructor({ config, options, record, observe = () => {}, onState = () => {}, fetchImpl = fetch, WebSocketImpl = WebSocket,
-    retryDelay = 3000, scanInterval = 5000, now = Date.now }) {
+    retryDelay = 3000, scanInterval = 5000, now = Date.now, onCrash = () => {} }) {
     this.config = config;
     this.options = options;
     this.record = record;
@@ -28,6 +28,8 @@ class CdpWatcher {
     this.retryDelay = retryDelay;
     this.scanInterval = scanInterval;
     this.now = now;
+    this.onCrash = onCrash;
+    this.lastCrash = new Map();
     this.nextId = 0;
     this.pending = new Map();
     this.targets = new Map();
@@ -197,6 +199,8 @@ class CdpWatcher {
       await this.request("Runtime.addBinding", { name: "__snapNotifyBinding" }, sessionId);
       if (latest.type === "page") {
         await this.request("Page.enable", {}, sessionId);
+        // Optional: the browser-level Target.targetCrashed event also reports renderer crashes.
+        await this.request("Inspector.enable", {}, sessionId).catch(() => {});
       } else {
         const evaluated = await this.request("Runtime.evaluate", { expression: hookSource, returnByValue: true }, sessionId);
         if (evaluated.exceptionDetails) throw new Error("Hook evaluation failed");
@@ -216,6 +220,33 @@ class CdpWatcher {
     if (target?.info.type === "page") await this.installPageHook(id, target);
   }
 
+  crashed(targetId) {
+    const known = this.targets.get(targetId)?.info ?? null;
+    if (!this.pageIds.has(targetId) && known?.type !== "page") return;
+    const at = this.now();
+    if (at - (this.lastCrash.get(targetId) ?? -Infinity) < 2000) return;
+    this.lastCrash.set(targetId, at);
+    this.health("page-crashed", { target_type: "page" });
+    try { this.onCrash(); } catch { this.health("crash-handler-failed"); }
+  }
+
+  /** Asks Chrome to reload the Snapchat tab. Resolves false when that is not possible. */
+  async reloadPage() {
+    const ids = [...this.pageIds];
+    if (!ids.length) return false;
+    for (const id of ids) {
+      try {
+        const existing = this.targets.get(id);
+        if (existing) { await this.request("Page.reload", {}, existing.sessionId); continue; }
+        const { sessionId } = await this.request("Target.attachToTarget", { targetId: id, flatten: true });
+        try { await this.request("Page.reload", {}, sessionId); } finally {
+          await this.request("Target.detachFromTarget", { sessionId }).catch(() => {});
+        }
+      } catch { return false; }
+    }
+    return true;
+  }
+
   handleMessage(event) {
     let message;
     try { message = JSON.parse(event.data); } catch { this.health("invalid-cdp-message"); return; }
@@ -228,7 +259,12 @@ class CdpWatcher {
       else pending.resolve(message.result || {});
       return;
     }
-    if (message.method === "Target.targetCreated" || message.method === "Target.targetInfoChanged") {
+    if (message.method === "Target.targetCrashed") {
+      if (typeof message.params?.targetId === "string") this.crashed(message.params.targetId);
+    } else if (message.method === "Inspector.targetCrashed") {
+      const session = this.sessions.get(message.sessionId);
+      if (session) this.crashed(session.targetId);
+    } else if (message.method === "Target.targetCreated" || message.method === "Target.targetInfoChanged") {
       this.consider(message.params?.targetInfo).catch(() => this.health("target-error"));
     } else if (message.method === "Target.targetDestroyed") {
       const target = this.targets.get(message.params?.targetId);

@@ -14,6 +14,7 @@ const { GapMonitor, readState, statusFromState } = require("./monitor");
 const { machineStatus } = require("./status-json");
 const { layout } = require("./layout");
 const { createPublisher } = require("./remote-publisher");
+const { BrowserRecovery } = require("./browser-recovery");
 const { remoteCommand, SUBCOMMANDS } = require("./remote-cli");
 const { Contacts, discoveryState, startDiscovery, stopDiscovery, observeNotification, targetKey, targetKeys, readDiscoveryDiagnostic } = require("./contacts");
 
@@ -151,7 +152,10 @@ async function main(args) {
       } });
       monitor = new GapMonitor({ config: config.monitor, stateFile: monitorStateFile, record: (record) => pipeline.record(record) });
       console.log("Watching loopback Chrome; notification attempts and health are logged locally. Press Ctrl+C to stop.");
-      const watcher = new CdpWatcher({ config, options, record: (record, raw = false, sender, target) => pipeline.record(record, raw, sender, target),
+      let watcher;
+      const recovery = new BrowserRecovery({ storage, userHome: os.homedir(), reload: () => watcher.reloadPage(),
+        record: (record) => pipeline.record(record) });
+      watcher = new CdpWatcher({ config, options, onCrash: () => { recovery.onCrash().catch(() => {}); }, record: (record, raw = false, sender, target) => pipeline.record(record, raw, sender, target),
         observe: (payload, isTarget = false, target) => {
           try {
             return observeNotification(payload, target?.uuid ?? (Array.isArray(config.targets) ? targetKeys(config) : config.targetUuid),
