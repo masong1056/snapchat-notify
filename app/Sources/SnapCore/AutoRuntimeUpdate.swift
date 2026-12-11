@@ -162,6 +162,12 @@ public struct AutoRuntimeUpdater {
             return AutoRuntimeReport(.notReady, "Waiting: monitoring has not reported a verified healthy state yet; it will check again.",
                                      waitable: true)
         }
+        // Starting or restarting the agents is still in flight right after the app launches, and launchd refuses to
+        // stop an agent in that state. Wait until they have settled; this does not use up the one attempt.
+        guard service.agentsAreStable() else {
+            return AutoRuntimeReport(.notReady, "Waiting: the background agents are still starting or restarting; it will check again.",
+                                     waitable: true)
+        }
         // Written before the attempt so that nothing, not even a crash, can make the same update loop.
         guard store.write(appBuild: appBuild, appVersion: appVersion, target: target, outcome: "attempting", now: now()) else {
             return AutoRuntimeReport(.notReady, "Waiting: the attempt could not be recorded, so nothing was changed.")

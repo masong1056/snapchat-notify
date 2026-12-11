@@ -78,7 +78,9 @@ public struct RuntimeUpdateService {
     private var contactsDatabase: URL { data.appendingPathComponent("contacts.sqlite") }
     private func stage(_ id: String) -> URL { root.appendingPathComponent(".runtime-update-\(id)") }
     private func plist(_ agent: Agent) -> URL { home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist") }
-    private func client() -> LaunchctlClient { LaunchctlClient(checkout: root, home: home, runner: runner) }
+    private func client() -> LaunchctlClient { LaunchctlClient(checkout: root, home: home, runner: runner, pause: pause) }
+    /// True once both agents have been running, unchanged, for a few seconds (see `LaunchctlClient.agentsAreStable`).
+    public func agentsAreStable() -> Bool { client().agentsAreStable() }
     private func digest(_ value: Data) -> String { SHA256.hash(data: value).map { String(format: "%02x", $0) }.joined() }
     private func digestFile(_ url: URL) throws -> String {
         var metadata = stat()
@@ -289,7 +291,7 @@ public struct RuntimeUpdateService {
             let processes = try captureProcesses(root, root)
             phase = "stopping agents"
             progress.report(.stopping, 0)
-            try AgentController(client: client(), verifyWatcher: {}).stop()
+            try AgentController(client: client(), verifyWatcher: {}, pause: pause).stop()
             progress.report(.stopping, 0.5)
             try verifyStopped(processes)
             progress.report(.stopping, 1)
