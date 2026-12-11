@@ -45,6 +45,7 @@ final class AppModel: ObservableObject {
     @Published var contactsError: String?
     @Published var contactsLoading = false
     @Published var discoveryStatus: DiscoveryStatus?
+    @Published var browserRecovery: BrowserRecoveryNotice?
     @Published var discoveryUnavailable = false
     @Published var navigationRequest: AppSection?
     @Published var modeRequest: InterfaceMode?
@@ -268,11 +269,14 @@ final class AppModel: ObservableObject {
             } catch { history = .failure(error) }
             let discovery: Result<DiscoveryStatus, Error>? = fixture ? nil :
                 Result { try DiscoveryStatus.read(dataDirectory: checkout.appendingPathComponent("helper/data")) }
-            return (state, history, installation, discovery)
+            let recovery: BrowserRecoveryNotice? = fixture ? nil :
+                BrowserRecoveryNotice.read(dataDirectory: checkout.appendingPathComponent("helper/data"))
+            return (state, history, installation, discovery, recovery)
         }.value
         guard self.checkout == checkout else { return }
         status = result.0
         installationMessage = result.2
+        browserRecovery = result.4
         if let discovery = result.3 {
             switch discovery {
             case .success(let value): discoveryStatus = value; discoveryUnavailable = false
@@ -325,11 +329,71 @@ final class AppModel: ObservableObject {
         migrationBlocked || migrationDiagnostic != nil || runtimeDiagnostic != nil ||
             (!fixtureMode && installationMessage != nil) || operationNeedsAttention ||
             settingsLocalError || settingsDiagnostic != nil || historyError != nil ||
-            contactsError != nil || discoveryUnavailable ||
+            contactsError != nil || discoveryUnavailable || browserRecoveryFailed ||
             ["Shortcut: Failed", "Shortcut: Timed out", "Shortcut: State error"]
                 .contains(history?.lastShortcutResult?.label ?? "") ||
             ["Gap alert failed", "Gap alert timed out"]
                 .contains(history?.health.first(where: { $0.label.hasPrefix("Gap alert") })?.label ?? "")
+    }
+
+    var browserRecoveryFailed: Bool {
+        guard let notice = browserRecovery else { return false }
+        return notice.kind == .failed
+    }
+
+    /// Manual version of the automatic crash recovery: stop monitoring, move Chrome's cache folders into a backup
+    /// folder (nothing is deleted, sign-in is untouched), then start monitoring again.
+    func clearBrowserCache() async {
+        guard !busy, !migrationBlocked, let checkout else { return }
+        guard !fixtureMode else { operationMessage = "Controls are disabled in fixture mode."; return }
+        let alert = NSAlert()
+        alert.messageText = "Clear browser cache?"
+        alert.informativeText = "Monitoring stops briefly. Chrome's cache folders are moved into a backup folder inside the app's data folder; nothing is deleted and you stay signed in."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Clear cache")
+        guard alert.runModal() == .alertSecondButtonReturn else { return }
+        busy = true
+        operationMessage = nil
+        operationNeedsAttention = false
+        let outcome: (String, Bool) = await Task.detached(priority: .userInitiated) {
+            let client = LaunchctlClient(checkout: checkout)
+            guard client.isManaged, (try? client.chromeProfilePath()) == checkout.appendingPathComponent("chrome-profile").path else {
+                return ("The browser cache can only be cleared for the app's own Chrome profile.", true)
+            }
+            let previous = WatcherSnapshot(checkout: checkout)
+            let started = Date()
+            let controller = AgentController(client: client, verifyWatcher: {
+                try WatcherSnapshot.waitForRestart(checkout: checkout, previous: previous, started: started)
+            })
+            var message = ""
+            var failed = false
+            do {
+                try controller.stop()
+                let deadline = Date().addingTimeInterval(20)
+                while await Probes().endpoint() != .unavailable {
+                    if Date() >= deadline { throw ControlError.failed("Chrome is still running, so nothing was moved.") }
+                    try? await Task.sleep(nanoseconds: 500_000_000)
+                }
+                let moved = try BrowserCacheBackup.move(root: checkout)
+                message = moved == 0 ? "No browser cache folders were found." :
+                    "Moved \(moved) browser cache folder(s) to a backup."
+            } catch {
+                message = error.localizedDescription
+                failed = true
+            }
+            do {
+                try controller.start()
+                message += " Agents loaded. Check the dashboard for connection status."
+            } catch {
+                message += " Monitoring could not be started: \(error.localizedDescription)"
+                failed = true
+            }
+            return (message, failed)
+        }.value
+        operationMessage = outcome.0
+        operationNeedsAttention = outcome.1
+        busy = false
+        await refresh()
     }
 
     func refreshContacts() async {
@@ -1181,6 +1245,7 @@ struct MainView: View {
             result["The last Shortcut needs attention."] = shortcut.label
         }
         if let error = model.contactsError { result["Contacts need attention."] = error }
+        if let recovery = model.browserRecovery { result["browser-recovery"] = recovery.signature }
         return result
     }
 
@@ -1282,6 +1347,13 @@ struct MainView: View {
                 }
                 if model.contactsError != nil {
                     attention("Contacts need attention.", destination: .contacts)
+                }
+            }
+            if let recovery = model.browserRecovery, isVisible("browser-recovery") {
+                StatusNotice(message: recovery.message, onDismiss: { dismiss("browser-recovery") }) {
+                    if recovery.kind == .failed {
+                        Button("Review in Advanced") { showAdvanced(.recovery) }
+                    }
                 }
             }
             if dismissedNotices.hasDismissed {
@@ -1619,6 +1691,9 @@ struct DiagnosticsView: View {
                             Button("Review new Chrome profile…") { showProfileSwitch = true }
                                 .disabled(model.busy || model.contactsLoading || model.migrationBlocked)
                         }
+                        Button("Clear browser cache…") { Task { await model.clearBrowserCache() } }
+                            .disabled(model.busy || model.contactsLoading || model.migrationBlocked ||
+                                      model.profileAwaitingSignIn || model.setupAwaitingSignIn || !model.usesManagedProfile)
                         Button("Preview runtime update…") {
                             Task { if await model.prepareRuntimeUpdate() { showRuntimeUpdate = true } }
                         }.disabled(model.busy || model.contactsLoading || model.migrationBlocked ||

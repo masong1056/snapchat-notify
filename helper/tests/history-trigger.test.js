@@ -421,7 +421,7 @@ test("history and status CLI commands use existing JSONL without overwriting exp
   const dir = temporary(t);
   const helper = path.join(dir, "helper");
   fs.mkdirSync(path.join(helper, "data"), { recursive: true });
-  for (const file of ["cli.js", "lib.js", "cdp.js", "hook.js", "config.js", "contacts.js", "history.js", "pipeline.js", "triggers.js", "agents.js", "lock.js", "monitor.js", "status-json.js", "layout.js", ...fs.readdirSync(path.join(__dirname, "..")).filter((name) => /^remote-.*\.js$/.test(name))]) {
+  for (const file of ["cli.js", "lib.js", "cdp.js", "hook.js", "config.js", "contacts.js", "history.js", "pipeline.js", "triggers.js", "agents.js", "lock.js", "monitor.js", "status-json.js", "layout.js", "browser-recovery.js", ...fs.readdirSync(path.join(__dirname, "..")).filter((name) => /^remote-.*\.js$/.test(name))]) {
     fs.copyFileSync(path.join(__dirname, "..", file), path.join(helper, file));
   }
   fs.writeFileSync(path.join(helper, "config.json"), JSON.stringify({ targetUuid: uuid }));

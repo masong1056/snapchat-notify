@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.2
+
+- **Version 1.3.2 (build 7), a coordinated release of Snapchat Notify and Snapchat Notify Remote for macOS.** Snapchat Notify now recovers by itself when the Snapchat tab in its private Chrome keeps crashing with "Aw, Snap! Error code: 5". Snapchat Notify Remote has no changes; its version just moves with the pair. **Snapchat Notify needs a runtime update** after installing (the helper changed); the app offers it under Advanced ▸ Diagnostics.
+
+- **Windows and Linux: coming later (not available yet).** Snapchat Notify Remote is available for macOS only for now. No date is promised.
+
+- **Automatic recovery from Chrome "Error code 5":** the watcher notices when the Snapchat tab crashes and reloads it once. If it crashes again within ten minutes it stops the private Chrome, moves Chrome's cache folders (Service Worker, GPUCache, Code Cache, Cache, GrShaderCache, ShaderCache) into a timestamped backup folder inside the app's data folder, and starts Chrome again. Nothing is deleted, and cookies, Local Storage and your sign-in are never touched. It runs at most once per 30 minutes and three times a day, and only for the app's own Chrome profile once the Chrome service is verified as the app's. The Overview shows "Snapchat tab crashed (Error 5) - recovered", or says when recovery did not complete or is paused. Activity health records show the crash and the result.
+- **Clear browser cache:** Advanced ▸ Diagnostics has a new **Clear browser cache…** action that does the same move by hand (stops monitoring, moves the folders to a backup, starts monitoring again). It works without a runtime update.
+- **Troubleshooting:** [`docs/TROUBLESHOOTING.md`](docs/TROUBLESHOOTING.md) now explains Chrome's "Error code 5" and keeps it separate from the generic error 5 that macOS can show on first launch.
+
 ## 1.3.1
 
 - **Version 1.3.1 (build 6), a coordinated release of Snapchat Notify and Snapchat Notify Remote for macOS.** Snapchat Notify gets a redesigned Settings page and Snapchat Notify Remote now keeps its device key in the Keychain (both below). **No runtime update is needed**; the helper did not change.
