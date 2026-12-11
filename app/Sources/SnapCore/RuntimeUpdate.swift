@@ -43,6 +43,9 @@ public struct RuntimeUpdateService {
     public let validateConfig: (String, URL, URL) throws -> Void
     public let requireHealthy: (URL) throws -> Void
     let checkpoint: (String) throws -> Void
+    /// Receives the real stages of an update (for the "Finalizing update" screen). It does nothing unless a
+    /// handler is set, and it never changes what the update does.
+    public let progress: UpdateProgressReporter
 
     public init(home: URL = FileManager.default.homeDirectoryForCurrentUser, runner: CommandRunning = ProcessRunner(),
                 captureProcesses: @escaping (URL, URL) throws -> [Int32],
@@ -50,7 +53,8 @@ public struct RuntimeUpdateService {
                 verifyStarted: @escaping (URL, WatcherSnapshot, Date) throws -> Void,
                 validateConfig: @escaping (String, URL, URL) throws -> Void,
                 requireHealthy: @escaping (URL) throws -> Void,
-                checkpoint: @escaping (String) throws -> Void = { _ in }) {
+                checkpoint: @escaping (String) throws -> Void = { _ in },
+                progress: UpdateProgressReporter = UpdateProgressReporter()) {
         self.home = home.standardizedFileURL
         self.runner = runner
         self.captureProcesses = captureProcesses
@@ -59,6 +63,7 @@ public struct RuntimeUpdateService {
         self.validateConfig = validateConfig
         self.requireHealthy = requireHealthy
         self.checkpoint = checkpoint
+        self.progress = progress
     }
 
     public var root: URL { home.appendingPathComponent("Library/Application Support/SnapchatNotify") }
@@ -207,6 +212,7 @@ public struct RuntimeUpdateService {
     }
 
     private func updateLocked(bundled: URL, approved: RuntimeUpdatePreview) throws {
+        progress.report(.checking, 0.2)
         let preview = try preview(bundled: bundled)
         guard preview.oldRuntimeHash == approved.oldRuntimeHash, preview.newRuntimeHash == approved.newRuntimeHash,
               preview.originalSchema == approved.originalSchema, preview.targetSchema == approved.targetSchema else {
@@ -220,13 +226,17 @@ public struct RuntimeUpdateService {
         // restarts Chrome, and the check after the restart is strict, so only this one early gate tolerates it.
         do { try requireHealthy(root) }
         catch let error as ControlError where error.isChromeUpdatedWhileRunning {}
+        progress.report(.checking, 0.8)
         let oldConfig = try read(root.appendingPathComponent("helper/config.json"))
         try validateConfig(try client().nodePath(), client().helperDirectory, root.appendingPathComponent("helper/config.json"))
         let fm = FileManager.default
         let id = UUID().uuidString
         let work = stage(id)
         guard mkdir(work.path, 0o700) == 0 else { throw MigrationError.failed("Could not create a private update backup.") }
-        try ManagedRuntime().install(from: bundled, to: work.appendingPathComponent("runtime"))
+        progress.report(.checking, 1)
+        progress.report(.preparing, 0)
+        try ManagedRuntime().install(from: bundled, to: work.appendingPathComponent("runtime"),
+                                     progress: { progress.report(.preparing, $0 * 0.9) })
         let oldRuntimeHash = digest(try read(runtime.appendingPathComponent("manifest.json")))
         let newRuntimeHash = digest(try read(work.appendingPathComponent("runtime/manifest.json")))
         guard oldRuntimeHash != newRuntimeHash else { throw MigrationError.refused("The managed runtime already matches the bundled runtime.") }
@@ -236,6 +246,7 @@ public struct RuntimeUpdateService {
         var newHashes: [String: String] = [:]
         var modes: [String: UInt16] = [:]
         var entries: [[String: String]] = []
+        progress.report(.preparing, 0.92)
         for agent in Agent.allCases {
             guard try client().installed(agent) else { throw MigrationError.refused("Agent ownership changed before backup.") }
             let old = try read(plist(agent))
@@ -262,6 +273,7 @@ public struct RuntimeUpdateService {
             oldOwnershipHash: digest(oldOwnership), newOwnershipHash: digest(newOwnership),
             targetSchema: preview.targetSchema, originalSchema: nil, historyHash: nil, state: "pending")
         try save(journal)
+        progress.report(.preparing, 1)
         var phase = "checking ownership"
         do {
             for agent in Agent.allCases {
@@ -273,15 +285,27 @@ public struct RuntimeUpdateService {
             let previous = WatcherSnapshot(checkout: root)
             let processes = try captureProcesses(root, root)
             phase = "stopping agents"
+            progress.report(.stopping, 0)
             try AgentController(client: client(), verifyWatcher: {}).stop()
+            progress.report(.stopping, 0.5)
             try verifyStopped(processes)
+            progress.report(.stopping, 1)
             try checkpoint("stopped")
             guard try read(root.appendingPathComponent("helper/config.json")) == oldConfig else {
                 throw MigrationError.failed("Configuration changed during the update.")
             }
             phase = "backing up history"
+            progress.report(.backingUp, 0)
+            // The two databases share this stage in proportion to their real sizes.
+            func size(_ url: URL) -> Double {
+                ((try? fm.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.doubleValue ?? 0
+            }
+            let historySize = size(history)
+            let contactsSize = size(contactsDatabase)
+            let historyShare = historySize / max(historySize + contactsSize, 1)
             let backup = work.appendingPathComponent("history.sqlite")
             try HistoryBackup().copy(from: history, to: backup)
+            progress.report(.backingUp, contactsSize > 0 ? historyShare : 1)
             journal.originalSchema = Int(try HistoryBackup().schemaVersion(ofPrivateCopy: backup))
             guard journal.originalSchema == preview.originalSchema else {
                 throw MigrationError.failed("The history schema changed after the preview.")
@@ -302,8 +326,10 @@ public struct RuntimeUpdateService {
                 journal.contactsHash = try digestFile(contactsBackup)
             }
             try save(journal)
+            progress.report(.backingUp, 1)
             try checkpoint("history")
             phase = "swapping runtime"
+            progress.report(.swapping, 0)
             _ = try ManagedRuntime().verify(at: runtime)
             _ = try ManagedRuntime().verify(at: work.appendingPathComponent("runtime"))
             guard digest(try read(runtime.appendingPathComponent("manifest.json"))) == oldRuntimeHash,
@@ -314,6 +340,7 @@ public struct RuntimeUpdateService {
                 throw MigrationError.failed("Runtime swap failed (POSIX code \(errno)).")
             }
             try checkpoint("swapped")
+            progress.report(.swapping, 0.4)
             for agent in Agent.allCases {
                 guard digest(try read(plist(agent))) == oldHashes[agent.rawValue] else {
                     throw MigrationError.failed("An agent file changed during the update.")
@@ -321,20 +348,29 @@ public struct RuntimeUpdateService {
                 try write(try read(work.appendingPathComponent("\(agent.rawValue).new.plist")),
                           to: plist(agent), mode: mode_t(modes[agent.rawValue]!))
                 try checkpoint("plist-\(agent.rawValue)")
+                progress.report(.swapping, 0.4 + 0.5 / Double(Agent.allCases.count) * Double((Agent.allCases.firstIndex(of: agent) ?? 0) + 1))
             }
             guard digest(try read(ownership)) == journal.oldOwnershipHash else {
                 throw MigrationError.failed("Agent ownership changed during the update.")
             }
             try write(newOwnership, to: ownership)
             try checkpoint("ownership")
+            progress.report(.swapping, 1)
             phase = "validating configuration"
             try validateConfig(try client().nodePath(), client().helperDirectory, root.appendingPathComponent("helper/config.json"))
             let started = Date()
             phase = "starting agents"
-            try AgentController(client: client(), verifyWatcher: { try verifyStarted(root, previous, started) }).start()
+            progress.report(.starting, 0.1)
+            try AgentController(client: client(), verifyWatcher: {
+                progress.report(.starting, 0.5)
+                try verifyStarted(root, previous, started)
+            }).start()
+            progress.report(.starting, 1)
             try checkpoint("started")
             phase = "verifying monitoring"
+            progress.report(.verifying, 0)
             try requireHealthy(root)
+            progress.report(.verifying, 0.8)
             guard Int(try HistoryBackup().schemaVersionOfLiveDatabase(history)) == preview.targetSchema else {
                 throw MigrationError.failed("The updated history schema does not match the reviewed version.")
             }
@@ -346,11 +382,14 @@ public struct RuntimeUpdateService {
             } else if preview.originalContactsSchema != nil {
                 throw MigrationError.failed("The updated contacts database is unavailable.")
             }
+            progress.report(.verifying, 0.95)
             try checkpoint("healthy")
             journal.state = "complete"
             try save(journal)
+            progress.report(.verifying, 1)
         } catch {
             let reason = updateReason(error)
+            progress.note("Something went wrong; restoring the previous helper")
             do { try recoverLocked() }
             catch { throw MigrationError.recovery("Runtime update failed while \(phase) (\(reason)); automatic recovery did not finish (\(updateReason(error))). Use Recover runtime update; backups were retained.") }
             throw MigrationError.failed("Runtime update failed while \(phase) (\(reason)). The previous runtime and agents were restored; backups were retained.")

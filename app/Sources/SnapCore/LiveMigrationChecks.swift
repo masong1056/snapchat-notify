@@ -21,9 +21,17 @@ public struct LiveMigrationChecks {
         guard semaphore.wait(timeout: .now() + 5) == .success else { return .unknown }
         return lock.withLock { result }
     }
-    public func requireHealthy(_ checkout: URL) throws {
+    /// The health check polls once a second for up to 30 seconds; `onAttempt` is told how many probes have been made.
+    public static let healthProbeLimit = 30
+
+    public func requireHealthy(_ checkout: URL) throws { try requireHealthy(checkout, onAttempt: nil) }
+
+    public func requireHealthy(_ checkout: URL, onAttempt: ((Int) -> Void)?) throws {
         let deadline = Date().addingTimeInterval(30)
+        var attempts = 0
         repeat {
+            attempts += 1
+            onAttempt?(attempts)
             let client = LaunchctlClient(checkout: checkout, home: home, runner: runner)
             let agents = AgentStates(chrome: try client.loaded(.chrome) ? .available : .unavailable,
                                      watcher: try client.loaded(.watcher) ? .available : .unavailable)
@@ -121,11 +129,19 @@ public struct LiveMigrationChecks {
         MigrationService(home: home, runner: runner, captureProcesses: captureProcesses, verifyStopped: verifyStopped,
                          verifyStarted: verifyStarted, validateConfig: validate, requireHealthy: requireHealthy)
     }
-    public func runtimeUpdateService() -> RuntimeUpdateService {
+    public func runtimeUpdateService(progress: UpdateProgressReporter = UpdateProgressReporter()) -> RuntimeUpdateService {
         RuntimeUpdateService(home: home, runner: runner,
                              captureProcesses: { try captureProcesses($0, $1, tolerateUpdatedChrome: true) },
                              verifyStopped: verifyStopped,
-                             verifyStarted: verifyStarted, validateConfig: validate, requireHealthy: requireHealthy)
+                             verifyStarted: verifyStarted, validateConfig: validate,
+                             requireHealthy: { checkout in
+                                 // Each real probe moves the bar inside the stage that is running (at most 90% of it;
+                                 // the stage only completes when the check passes).
+                                 try requireHealthy(checkout, onAttempt: { attempt in
+                                     progress.reportInCurrentStage(0.9 * Double(min(attempt, Self.healthProbeLimit)) / Double(Self.healthProbeLimit))
+                                 })
+                             },
+                             progress: progress)
     }
     public func profileSwitchService() -> ProfileSwitchService {
         ProfileSwitchService(home: home, runner: runner, captureProcesses: captureProcesses, verifyStopped: verifyStopped,

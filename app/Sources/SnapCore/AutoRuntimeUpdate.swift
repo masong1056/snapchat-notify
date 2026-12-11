@@ -110,6 +110,18 @@ public struct AutoRuntimeUpdater {
         return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
+    /// A cheap yes/no that only reads two small manifest files: would an automatic update apply right now, judged
+    /// by the version and digest rules alone (the live health and setup gates are checked by the update itself)?
+    /// Used to decide whether the "Finalizing update" screen is needed at all.
+    public func needsUpdate(bundled: URL) -> Bool {
+        guard appBuild > 0, Self.validVersion(appVersion),
+              let installed = Self.manifestDigest(service.root.appendingPathComponent("runtime")),
+              let target = Self.manifestDigest(bundled), installed != target else { return false }
+        let record = AutoRuntimeStateStore(root: service.root).read()
+        if record.present && (record.appBuild > appBuild || record.target == target) { return false }
+        return true
+    }
+
     /// At most one automatic attempt is made per bundled runtime. After a failed attempt (rolled back) nothing is
     /// retried automatically; the manual button stays available.
     public func run(bundled: URL) -> AutoRuntimeOutcome { evaluate(bundled: bundled).outcome }
@@ -147,7 +159,8 @@ public struct AutoRuntimeUpdater {
             return AutoRuntimeReport(.notNeeded, "Skipped: the bundled helper uses an older history format than the installed one.")
         }
         guard service.isHealthy() else {
-            return AutoRuntimeReport(.notReady, "Waiting: monitoring has not reported a verified healthy state yet; it will check again.")
+            return AutoRuntimeReport(.notReady, "Waiting: monitoring has not reported a verified healthy state yet; it will check again.",
+                                     waitable: true)
         }
         // Written before the attempt so that nothing, not even a crash, can make the same update loop.
         guard store.write(appBuild: appBuild, appVersion: appVersion, target: target, outcome: "attempting", now: now()) else {
@@ -164,6 +177,7 @@ public struct AutoRuntimeUpdater {
                 : "Failed: the update was rolled back (\(Self.publicReason(error))).")
         }
         store.write(appBuild: appBuild, appVersion: appVersion, target: target, outcome: "updated", now: now())
+        service.progress.finish()
         return AutoRuntimeReport(.updated, "Updated: the bundled helper was applied.")
     }
 
@@ -177,9 +191,13 @@ public struct AutoRuntimeUpdater {
 public struct AutoRuntimeReport: Equatable {
     public let outcome: AutoRuntimeOutcome
     public let reason: String
-    init(_ outcome: AutoRuntimeOutcome, _ reason: String) {
+    /// True only for "monitoring is not healthy yet", which a short wait can fix. Refusals such as an unfinished
+    /// setup are not waited for.
+    public let waitable: Bool
+    init(_ outcome: AutoRuntimeOutcome, _ reason: String, waitable: Bool = false) {
         self.outcome = outcome
         self.reason = reason
+        self.waitable = waitable
     }
 }
 

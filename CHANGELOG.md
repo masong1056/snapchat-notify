@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.5
+
+- **Version 1.3.5 (build 10), a coordinated release of Snapchat Notify and Snapchat Notify Remote for macOS.** Snapchat Notify now shows a **Finalizing update** screen while it applies its new background helper after an app update. Snapchat Notify Remote has no changes; its version just moves with the pair.
+
+- **Windows and Linux: coming later (not available yet).** Snapchat Notify Remote is available for macOS only for now. No date is promised.
+
+- **Finalizing update screen:** when a new build starts and the automatic helper update is actually needed (same conditions as before: an existing, healthy managed setup, the bundled helper differs from the installed one, not already attempted), the whole window is replaced by a screen with a progress bar until the update is done. Nothing else in the app can be used meanwhile (the menu's monitoring controls and keyboard shortcuts are locked; Quit still works). No screen appears when the helper already matches. The bar is driven by the real stages of the existing update (checking, preparing the new helper, pausing monitoring, backing up history, installing, restarting, verifying) and it only reaches 100% after the health check passes. The share of the bar given to each stage is a fixed estimate of how long it usually takes, so the speed is not perfectly even; inside a stage the position comes from real counts (bytes copied, files backed up, health checks made). It never moves backwards. If the update fails the previous helper is restored (the existing rollback), the screen explains what happened and offers **Continue**. After 10 minutes the screen also offers **Continue** even if the update is still running; the update is not cancelled and its result still shows in the Overview and in Diagnostics. If monitoring is not ready the screen waits up to 90 seconds, then explains the update was postponed and offers **Continue**; the normal background check tries again. The once-per-helper attempt rule and the **Automatic helper update:** Diagnostics line are unchanged.
+- **Docs:** the user guide, reference and troubleshooting describe the screen.
+
 ## 1.3.4
 
 - **Version 1.3.4 (build 9), a coordinated release of Snapchat Notify and Snapchat Notify Remote for macOS.** Snapchat Notify Remote has no changes; its version just moves with the pair.

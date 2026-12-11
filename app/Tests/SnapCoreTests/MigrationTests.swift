@@ -898,9 +898,10 @@ final class MigrationTests: XCTestCase {
         return next
     }
     private func updater(_ f: Fixture, started: @escaping (URL, WatcherSnapshot, Date) throws -> Void = { _,_,_ in },
-                         healthy: @escaping (URL) throws -> Void = { _ in }) -> RuntimeUpdateService {
+                         healthy: @escaping (URL) throws -> Void = { _ in },
+                         progress: UpdateProgressReporter = UpdateProgressReporter()) -> RuntimeUpdateService {
         RuntimeUpdateService(home: f.home, runner: f.runner, captureProcesses: { _,_ in [] }, verifyStopped: { _ in },
-                             verifyStarted: started, validateConfig: { _,_,_ in }, requireHealthy: healthy)
+                             verifyStarted: started, validateConfig: { _,_,_ in }, requireHealthy: healthy, progress: progress)
     }
     func testRuntimeUpdatePreviewAndSuccessRebindsBothAgents() throws {
         let f = try fixture()
@@ -1130,8 +1131,10 @@ final class MigrationTests: XCTestCase {
     }
 
     private func autoUpdater(_ f: Fixture, build: Int = 8, started: @escaping (URL, WatcherSnapshot, Date) throws -> Void = { _,_,_ in },
-                             healthy: @escaping (URL) throws -> Void = { _ in }) -> AutoRuntimeUpdater {
-        AutoRuntimeUpdater(service: updater(f, started: started, healthy: healthy), appBuild: build, appVersion: "1.3.\(build - 5)")
+                             healthy: @escaping (URL) throws -> Void = { _ in },
+                             progress: UpdateProgressReporter = UpdateProgressReporter()) -> AutoRuntimeUpdater {
+        AutoRuntimeUpdater(service: updater(f, started: started, healthy: healthy, progress: progress), appBuild: build,
+                           appVersion: "1.3.\(build - 5)")
     }
     private func installedManifest(_ f: Fixture) throws -> Data {
         try Data(contentsOf: updater(f).root.appendingPathComponent("runtime/manifest.json"))
@@ -1272,5 +1275,163 @@ final class MigrationTests: XCTestCase {
         XCTAssertEqual(autoUpdater(f).run(bundled: bundle133), .upToDate)
         XCTAssertTrue(f.runner.calls.isEmpty)
         XCTAssertEqual(AutoRuntimeNotice.read(root: manual.root, appBuild: 8)?.kind, .updated)
+    }
+
+    // MARK: Finalizing update screen
+
+    private final class StateLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [FinalizingState] = []
+        func add(_ value: FinalizingState) { lock.withLock { values.append(value) } }
+        var all: [FinalizingState] { lock.withLock { values } }
+    }
+
+    func testFinalizingProgressIsMonotonicWalksEveryStageAndReachesFullOnlyWhenDone() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let log = StateLog()
+        let finalizing = FinalizingUpdate(version: "1.3.5") { log.add($0) }
+        let auto = autoUpdater(f, progress: finalizing.progress)
+        XCTAssertTrue(auto.needsUpdate(bundled: next))
+        XCTAssertEqual(finalizing.run(updater: auto, bundled: next).outcome, .updated)
+        let states = log.all
+        XCTAssertGreaterThan(states.count, 10)
+        XCTAssertEqual(states.map(\.fraction), states.map(\.fraction).sorted())
+        let last = try XCTUnwrap(states.last)
+        XCTAssertEqual(last.phase, .finished)
+        XCTAssertEqual(last.fraction, 1)
+        let firstFull = try XCTUnwrap(states.firstIndex { $0.fraction >= 1 })
+        XCTAssertEqual(states[firstFull].step, "Update finished")
+        XCTAssertTrue(states[..<firstFull].allSatisfy { $0.fraction < 1 && $0.phase == .running })
+        let steps = Set(states.map(\.step))
+        for stage in UpdateStage.allCases { XCTAssertTrue(steps.contains(stage.title), stage.title) }
+        XCTAssertEqual(UpdateStage.allCases.reduce(0) { $0 + $1.weight }, 1, accuracy: 1e-9)
+        XCTAssertEqual(try installedManifest(f), try Data(contentsOf: next.appendingPathComponent("manifest.json")))
+        XCTAssertEqual(finalizing.state.version, "1.3.5")
+    }
+
+    func testFinalizingProgressReporterIgnoresBackwardsAndEarlyFullValues() {
+        let reporter = UpdateProgressReporter()
+        reporter.report(.swapping, 0.5)
+        let mid = reporter.current.fraction
+        reporter.report(.preparing, 1)
+        reporter.report(.swapping, 0.1)
+        XCTAssertEqual(reporter.current.fraction, mid)
+        reporter.report(.verifying, 1)
+        XCTAssertLessThan(reporter.current.fraction, 1)
+        XCTAssertFalse(reporter.current.complete)
+        reporter.note("Restoring")
+        XCTAssertEqual(reporter.current.fraction, UpdateStage.verifying.offset + UpdateStage.verifying.weight, accuracy: 0.011)
+        reporter.finish()
+        XCTAssertEqual(reporter.current.fraction, 1)
+        XCTAssertTrue(reporter.current.complete)
+    }
+
+    func testFinalizingNeedsNoScreenWhenVersionsMatchOrAlreadyAttempted() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        XCTAssertFalse(autoUpdater(f).needsUpdate(bundled: f.bundle))
+        let next = try updatedBundle(f)
+        XCTAssertTrue(autoUpdater(f).needsUpdate(bundled: next))
+        XCTAssertFalse(AutoRuntimeUpdater(service: updater(f), appBuild: 0, appVersion: "1.3.5").needsUpdate(bundled: next))
+        var starts = 0
+        XCTAssertEqual(autoUpdater(f, started: { _,_,_ in
+            starts += 1
+            if starts == 1 { throw MigrationError.failed("boom") }
+        }).run(bundled: next), .failed(rolledBack: true))
+        XCTAssertFalse(autoUpdater(f).needsUpdate(bundled: next))
+    }
+
+    func testFinalizingFailureRollsBackKeepsBarHonestAndOffersContinue() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let old = try installedManifest(f)
+        var starts = 0
+        let log = StateLog()
+        let finalizing = FinalizingUpdate(version: "1.3.5") { log.add($0) }
+        let auto = autoUpdater(f, started: { _,_,_ in
+            starts += 1
+            if starts == 1 { throw MigrationError.failed("simulated startup failure") }
+        }, progress: finalizing.progress)
+        XCTAssertEqual(finalizing.run(updater: auto, bundled: next).outcome, .failed(rolledBack: true))
+        XCTAssertEqual(try installedManifest(f), old)
+        let state = finalizing.state
+        XCTAssertEqual(state.phase, .failed)
+        XCTAssertTrue(state.canContinue)
+        XCTAssertLessThan(state.fraction, 1)
+        XCTAssertTrue(state.message.contains("previous helper was restored"))
+        XCTAssertFalse(state.message.contains("/"))
+        let fractions = log.all.map(\.fraction)
+        XCTAssertEqual(fractions, fractions.sorted())
+        XCTAssertTrue(log.all.contains { $0.step.hasPrefix("Something went wrong") })
+        XCTAssertFalse(autoUpdater(f).needsUpdate(bundled: next))
+    }
+
+    func testFinalizingTimeoutOffersContinueButTheUpdateStillConcludes() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let log = StateLog()
+        let finalizing = FinalizingUpdate(version: "1.3.5") { log.add($0) }
+        var timedOutMidRun: FinalizingState?
+        let auto = autoUpdater(f, started: { _,_,_ in
+            finalizing.timeOut()
+            timedOutMidRun = finalizing.state
+        }, progress: finalizing.progress)
+        XCTAssertEqual(finalizing.run(updater: auto, bundled: next).outcome, .updated)
+        let mid = try XCTUnwrap(timedOutMidRun)
+        XCTAssertEqual(mid.phase, .timedOut)
+        XCTAssertTrue(mid.canContinue)
+        XCTAssertLessThan(mid.fraction, 1)
+        XCTAssertEqual(finalizing.state.phase, .finished)
+        finalizing.timeOut()
+        XCTAssertEqual(finalizing.state.phase, .finished)
+        XCTAssertEqual(log.all.map(\.fraction), log.all.map(\.fraction).sorted())
+    }
+
+    func testFinalizingWaitsForHealthButGivesUpAndNeverTrapsTheUser() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        var clock = Date(timeIntervalSince1970: 1_000)
+        var probes = 0
+        var sleeps = 0
+        let finalizing = FinalizingUpdate(version: "1.3.5")
+        let auto = autoUpdater(f, healthy: { _ in probes += 1; throw MigrationError.failed("warming up") },
+                               progress: finalizing.progress)
+        let report = finalizing.run(updater: auto, bundled: next, waitBudget: 10, retryEvery: 3,
+                                    now: { clock }, sleep: { clock = clock.addingTimeInterval($0); sleeps += 1 })
+        XCTAssertEqual(report.outcome, .notReady)
+        XCTAssertEqual(sleeps, 4)
+        XCTAssertEqual(probes, 5)
+        XCTAssertEqual(finalizing.state.phase, .failed)
+        XCTAssertTrue(finalizing.state.canContinue)
+        XCTAssertFalse(AutoRuntimeStateStore(root: updater(f).root).read().present)
+        // Becoming healthy during the wait applies the update.
+        var calls = 0
+        let second = FinalizingUpdate(version: "1.3.5")
+        let eventually = autoUpdater(f, healthy: { _ in calls += 1; if calls <= 2 { throw MigrationError.failed("warming up") } },
+                                     progress: second.progress)
+        XCTAssertEqual(second.run(updater: eventually, bundled: next, waitBudget: 60, retryEvery: 1,
+                                  now: { clock }, sleep: { clock = clock.addingTimeInterval($0) }).outcome, .updated)
+        XCTAssertEqual(second.state.phase, .finished)
+    }
+
+    func testFinalizingDoesNotWaitForRefusalsSuchAsAnUnfinishedSetup() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let root = updater(f).root
+        try JSONSerialization.data(withJSONObject: ["version": 1, "state": "pending"]).write(to: root.appendingPathComponent("fresh-setup.json"))
+        var sleeps = 0
+        let finalizing = FinalizingUpdate(version: "1.3.5")
+        let report = finalizing.run(updater: autoUpdater(f, progress: finalizing.progress), bundled: next, waitBudget: 90,
+                                    sleep: { _ in sleeps += 1 })
+        XCTAssertEqual(report.outcome, .notReady)
+        XCTAssertEqual(sleeps, 0)
+        XCTAssertTrue(report.reason.hasPrefix("Waiting:"))
+        XCTAssertEqual(finalizing.state.phase, .failed)
     }
 }
