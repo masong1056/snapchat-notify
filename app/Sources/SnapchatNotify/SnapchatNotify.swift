@@ -131,6 +131,8 @@ final class AppModel: ObservableObject {
             }
             finalizingRun = run
             finalizing = run.state
+            // Hold every other agent-control action from the first moment, not only once the task has started.
+            busy = true
             Task { @MainActor [weak self] in await self?.runFinalizing(run) }
         }
     }
@@ -165,7 +167,7 @@ final class AppModel: ObservableObject {
     }
 
     private func runFinalizing(_ run: FinalizingUpdate) async {
-        guard let resources = Bundle.main.resourceURL, let build = AppBuild.number else { finalizing = nil; return }
+        guard let resources = Bundle.main.resourceURL, let build = AppBuild.number else { finalizing = nil; busy = false; return }
         busy = true
         let bundle = resources.appendingPathComponent("runtime")
         let version = AppBuild.version

@@ -54,8 +54,15 @@ public struct UpdateFailureDetail: Equatable {
     /// A short, fixed-vocabulary description of an error. The error's own text is never copied.
     public static func category(of error: Error) -> String {
         if let error = error as? ControlError {
-            if case .timedOut = error { return "a system command timed out" }
-            return "the launch service (launchd) would not do what was asked"
+            switch error {
+            case .timedOut: return "a system command timed out"
+            case .launchd(let operation, let code, let tries):
+                return code == 0
+                    ? "launchd accepted the request to \(operation) an agent but it stayed loaded (\(tries) tries)"
+                    : "launchd refused to \(operation) an agent (launchctl exit code \(code), \(tries) tries)"
+            case .unavailable: return "the launch service or agent ownership could not be confirmed"
+            case .failed: return "the launch service (launchd) would not do what was asked"
+            }
         }
         if let error = error as? MigrationError {
             switch error {
