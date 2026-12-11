@@ -2,7 +2,7 @@
 
 The Remote gateway lets **other devices you own on your own Tailscale network** hear about activity from your confirmed People, so a client on another computer can later react to it. Phase 1 contains only the **server side** and a command-line way to manage it. The app now has an **Advanced-mode Remote Devices page** (see below) for turning Remote on and managing devices. The client apps are separate work (the Go core in `remote-client/` and the macOS Remote app); until you have one, you can pair and test only with a hand-made client such as the one in the Node tests.
 
-> **Runtime update needed.** Remote lives in the helper (Node) code, so an existing install gets it only after **Diagnostics → Preview runtime update…** (Advanced mode) in a build that bundles it. The Remote Devices page (below) is part of the app, but it can only manage Remote once the runtime includes the `snapshot` and `pair-cancel` commands.
+> **Runtime update needed.** Remote lives in the helper (Node) code, so an existing install gets it only after a runtime update: from 1.3.3 the app does this by itself on the first launch of a new build, and before that (or if the automatic attempt failed) it is **Diagnostics → Preview runtime update…** (Advanced mode). The Remote Devices page (below) is part of the app, but it can only manage Remote once the runtime includes the `snapshot` and `pair-cancel` commands.
 
 > **Windows and Linux: coming later (not available yet).** Snapchat Notify Remote is available for macOS only for now. No date is promised.
 

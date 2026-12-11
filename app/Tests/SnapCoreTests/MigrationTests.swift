@@ -1128,4 +1128,91 @@ final class MigrationTests: XCTestCase {
         XCTAssertEqual(f.runner.loaded.count, 2)
         XCTAssertNoThrow(try LaunchctlClient(checkout: migration.destination, home: f.home, runner: f.runner).verifyExecution())
     }
+
+    private func autoUpdater(_ f: Fixture, build: Int = 8, started: @escaping (URL, WatcherSnapshot, Date) throws -> Void = { _,_,_ in },
+                             healthy: @escaping (URL) throws -> Void = { _ in }) -> AutoRuntimeUpdater {
+        AutoRuntimeUpdater(service: updater(f, started: started, healthy: healthy), appBuild: build, appVersion: "1.3.\(build - 5)")
+    }
+    private func installedManifest(_ f: Fixture) throws -> Data {
+        try Data(contentsOf: updater(f).root.appendingPathComponent("runtime/manifest.json"))
+    }
+    func testAutoRuntimeUpdateAppliesOnceThenIsUpToDate() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let auto = autoUpdater(f)
+        XCTAssertEqual(auto.run(bundled: next), .updated)
+        XCTAssertEqual(try installedManifest(f), try Data(contentsOf: next.appendingPathComponent("manifest.json")))
+        XCTAssertEqual(try updater(f).journal()?.state, "complete")
+        let notice = try XCTUnwrap(AutoRuntimeNotice.read(root: auto.service.root, appBuild: 8))
+        XCTAssertEqual(notice.kind, .updated)
+        XCTAssertTrue(notice.message.hasPrefix("Updated background helper to 1.3.3"))
+        XCTAssertNil(AutoRuntimeNotice.read(root: auto.service.root, appBuild: 9))
+        f.runner.calls.removeAll()
+        XCTAssertEqual(auto.run(bundled: next), .upToDate)
+        XCTAssertTrue(f.runner.calls.isEmpty)
+    }
+    func testAutoRuntimeUpdateDoesNothingWhenVersionsMatch() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        f.runner.calls.removeAll()
+        XCTAssertEqual(autoUpdater(f).run(bundled: f.bundle), .upToDate)
+        XCTAssertTrue(f.runner.calls.isEmpty)
+        XCTAssertNil(try updater(f).journal())
+    }
+    func testAutoRuntimeUpdateRollsBackAndNeverRetriesTheSameRuntime() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let old = try installedManifest(f)
+        var starts = 0
+        let failing = autoUpdater(f, started: { _,_,_ in
+            starts += 1
+            if starts == 1 { throw MigrationError.failed("simulated startup failure") }
+        })
+        XCTAssertEqual(failing.run(bundled: next), .failed(rolledBack: true))
+        XCTAssertEqual(try updater(f).journal()?.state, "rolled_back")
+        XCTAssertEqual(try installedManifest(f), old)
+        XCTAssertEqual(f.runner.loaded.count, 2)
+        let notice = try XCTUnwrap(AutoRuntimeNotice.read(root: failing.service.root, appBuild: 8))
+        XCTAssertEqual(notice.kind, .failed)
+        f.runner.calls.removeAll()
+        XCTAssertEqual(autoUpdater(f).run(bundled: next), .notNeeded)
+        XCTAssertTrue(f.runner.calls.isEmpty)
+        XCTAssertEqual(try installedManifest(f), old)
+        // The manual path still works, and a matching runtime hides the failure notice.
+        let manual = updater(f)
+        try manual.update(bundled: next, approved: manual.preview(bundled: next))
+        XCTAssertNil(AutoRuntimeNotice.read(root: failing.service.root, appBuild: 8))
+    }
+    func testAutoRuntimeUpdateWaitsWhenMonitoringIsNotHealthy() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let old = try installedManifest(f)
+        f.runner.calls.removeAll()
+        XCTAssertEqual(autoUpdater(f, healthy: { _ in throw MigrationError.failed("not healthy") }).run(bundled: next), .notReady)
+        XCTAssertTrue(f.runner.calls.isEmpty)
+        XCTAssertEqual(try installedManifest(f), old)
+        XCTAssertNil(AutoRuntimeNotice.read(root: updater(f).root, appBuild: 8))
+        XCTAssertEqual(autoUpdater(f).run(bundled: next), .updated)
+    }
+    func testAutoRuntimeUpdateSkipsDuringUnfinishedSetupAndForOlderApps() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let old = try installedManifest(f)
+        let root = updater(f).root
+        try JSONSerialization.data(withJSONObject: ["version": 1, "state": "pending"]).write(to: root.appendingPathComponent("fresh-setup.json"))
+        f.runner.calls.removeAll()
+        XCTAssertEqual(autoUpdater(f).run(bundled: next), .notReady)
+        XCTAssertTrue(f.runner.calls.isEmpty)
+        try FileManager.default.removeItem(at: root.appendingPathComponent("fresh-setup.json"))
+        // A newer build already handled this install; an older app must not roll the helper back.
+        let store = AutoRuntimeStateStore(root: root)
+        let other = String(repeating: "c", count: 64)
+        XCTAssertTrue(store.write(appBuild: 9, appVersion: "1.3.4", target: other, outcome: "updated", now: Date()))
+        XCTAssertEqual(autoUpdater(f, build: 8).run(bundled: next), .notNeeded)
+        XCTAssertEqual(try installedManifest(f), old)
+    }
 }

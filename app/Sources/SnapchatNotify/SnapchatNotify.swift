@@ -3,6 +3,15 @@ import AppKit
 import SnapCore
 import Darwin
 
+enum AppBuild {
+    static var number: Int? {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String).flatMap { Int($0) }
+    }
+    static var version: String {
+        (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? ""
+    }
+}
+
 @MainActor
 final class AppModel: ObservableObject {
     @Published var checkout: URL?
@@ -46,6 +55,9 @@ final class AppModel: ObservableObject {
     @Published var contactsLoading = false
     @Published var discoveryStatus: DiscoveryStatus?
     @Published var browserRecovery: BrowserRecoveryNotice?
+    @Published var autoRuntime: AutoRuntimeNotice?
+    private var autoRuntimeConcluded = false
+    private var autoRuntimeLastCheck = Date.distantPast
     @Published var discoveryUnavailable = false
     @Published var navigationRequest: AppSection?
     @Published var modeRequest: InterfaceMode?
@@ -101,7 +113,10 @@ final class AppModel: ObservableObject {
             reassessInstallation()
         }
         timer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.refresh() }
+            Task { @MainActor in
+                await self?.refresh()
+                await self?.autoUpdateRuntimeIfNeeded()
+            }
         }
     }
 
@@ -271,12 +286,17 @@ final class AppModel: ObservableObject {
                 Result { try DiscoveryStatus.read(dataDirectory: checkout.appendingPathComponent("helper/data")) }
             let recovery: BrowserRecoveryNotice? = fixture ? nil :
                 BrowserRecoveryNotice.read(dataDirectory: checkout.appendingPathComponent("helper/data"))
-            return (state, history, installation, discovery, recovery)
+            let autoRuntime: AutoRuntimeNotice? = {
+                guard !fixture, LaunchctlClient(checkout: checkout).isManaged, let build = AppBuild.number else { return nil }
+                return AutoRuntimeNotice.read(root: checkout, appBuild: build)
+            }()
+            return (state, history, installation, discovery, recovery, autoRuntime)
         }.value
         guard self.checkout == checkout else { return }
         status = result.0
         installationMessage = result.2
         browserRecovery = result.4
+        autoRuntime = result.5
         if let discovery = result.3 {
             switch discovery {
             case .success(let value): discoveryStatus = value; discoveryUnavailable = false
@@ -329,11 +349,57 @@ final class AppModel: ObservableObject {
         migrationBlocked || migrationDiagnostic != nil || runtimeDiagnostic != nil ||
             (!fixtureMode && installationMessage != nil) || operationNeedsAttention ||
             settingsLocalError || settingsDiagnostic != nil || historyError != nil ||
-            contactsError != nil || discoveryUnavailable || browserRecoveryFailed ||
+            contactsError != nil || discoveryUnavailable || browserRecoveryFailed || autoRuntimeFailed ||
             ["Shortcut: Failed", "Shortcut: Timed out", "Shortcut: State error"]
                 .contains(history?.lastShortcutResult?.label ?? "") ||
             ["Gap alert failed", "Gap alert timed out"]
                 .contains(history?.health.first(where: { $0.label.hasPrefix("Gap alert") })?.label ?? "")
+    }
+
+    var autoRuntimeFailed: Bool {
+        guard let notice = autoRuntime else { return false }
+        return notice.kind == .failed
+    }
+
+    /// Applies the bundled runtime by itself the first time a new build runs, through the same safe path as the
+    /// manual runtime update (backup, validation, swap, health check, rollback). It never runs during setup, a
+    /// pending recovery or another operation, and tries at most once per bundled runtime.
+    func autoUpdateRuntimeIfNeeded() async {
+        guard !autoRuntimeConcluded, !busy, !contactsLoading, !fixtureMode, !migrationBlocked,
+              !profileAwaitingSignIn, !setupAwaitingSignIn, !setupFinishing, let checkout,
+              LaunchctlClient(checkout: checkout).isManaged,
+              let resources = Bundle.main.resourceURL, let build = AppBuild.number,
+              Date().timeIntervalSince(autoRuntimeLastCheck) >= 60 else { return }
+        guard case .existing = installationAssessment else { return }
+        autoRuntimeLastCheck = Date()
+        busy = true
+        let bundle = resources.appendingPathComponent("runtime")
+        let version = AppBuild.version
+        let outcome: AutoRuntimeOutcome = await Task.detached(priority: .utility) {
+            AutoRuntimeUpdater(service: LiveMigrationChecks().runtimeUpdateService(), appBuild: build, appVersion: version)
+                .run(bundled: bundle)
+        }.value
+        if outcome != .notReady { autoRuntimeConcluded = true }
+        var attempted = false
+        switch outcome {
+        case .updated, .failed: attempted = true
+        default: break
+        }
+        if attempted {
+            do {
+                let state = try LiveMigrationChecks().runtimeUpdateService().journal()?.state
+                runtimeRecovery = state == "pending"
+                migrationBlocked = runtimeRecovery || migrationBlocked
+            } catch {
+                runtimeRecovery = true
+                migrationBlocked = true
+            }
+            reassessInstallation()
+            contactsRefreshedAt = nil
+        }
+        runtimePreview = nil
+        busy = false
+        await refresh()
     }
 
     var browserRecoveryFailed: Bool {
@@ -1246,6 +1312,7 @@ struct MainView: View {
         }
         if let error = model.contactsError { result["Contacts need attention."] = error }
         if let recovery = model.browserRecovery { result["browser-recovery"] = recovery.signature }
+        if let update = model.autoRuntime { result["auto-runtime"] = update.signature }
         return result
     }
 
@@ -1352,6 +1419,13 @@ struct MainView: View {
             if let recovery = model.browserRecovery, isVisible("browser-recovery") {
                 StatusNotice(message: recovery.message, onDismiss: { dismiss("browser-recovery") }) {
                     if recovery.kind == .failed {
+                        Button("Review in Advanced") { showAdvanced(.recovery) }
+                    }
+                }
+            }
+            if let update = model.autoRuntime, isVisible("auto-runtime") {
+                StatusNotice(message: update.message, onDismiss: { dismiss("auto-runtime") }) {
+                    if update.kind == .failed {
                         Button("Review in Advanced") { showAdvanced(.recovery) }
                     }
                 }

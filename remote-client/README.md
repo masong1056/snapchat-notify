@@ -35,7 +35,7 @@ go test ./...
 ```
 
 ```sh
-go build -ldflags "-X github.com/masong1056/snapchat-notify/remote-client/internal/app.Version=1.3.2" -o snapchat-notify-remote ./cmd/snapchat-notify-remote
+go build -ldflags "-X github.com/masong1056/snapchat-notify/remote-client/internal/app.Version=1.3.3" -o snapchat-notify-remote ./cmd/snapchat-notify-remote
 ```
 
 The live test starts the helper in `../helper` (needs Node; set `NODE=/path/to/node` to pick one) and skips itself if Node is not found. Cross-compile check:
