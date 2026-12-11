@@ -38,6 +38,60 @@ public enum UpdateStage: Int, CaseIterable, Comparable {
     }
 }
 
+/// Where a failed update stopped and why, in fixed words only (no paths, names or secrets). `recovery` is empty
+/// when the automatic restore worked, otherwise the category of what stopped it.
+public struct UpdateFailureDetail: Equatable {
+    public let stage: String
+    public let category: String
+    public let recovery: String
+
+    public init(stage: String, category: String, recovery: String = "") {
+        self.stage = stage
+        self.category = category
+        self.recovery = recovery
+    }
+
+    /// A short, fixed-vocabulary description of an error. The error's own text is never copied.
+    public static func category(of error: Error) -> String {
+        if let error = error as? ControlError {
+            switch error {
+            case .timedOut: return "a system command timed out"
+            case .launchd(let operation, let code, let tries):
+                return code == 0
+                    ? "launchd accepted the request to \(operation) an agent but it stayed loaded (\(tries) tries)"
+                    : "launchd refused to \(operation) an agent (launchctl exit code \(code), \(tries) tries)"
+            case .unavailable: return "the launch service or agent ownership could not be confirmed"
+            case .failed: return "the launch service (launchd) would not do what was asked"
+            }
+        }
+        if let error = error as? MigrationError {
+            switch error {
+            case .refused: return "a safety check refused to continue"
+            case .recovery: return "a recovery safety check stopped it"
+            case .failed(let text):
+                if text.contains("did not stop") { return "the old processes did not stop in time" }
+                if text.contains("swap") { return "swapping the helper files failed" }
+                return "an update step failed"
+            }
+        }
+        if error is RuntimeError { return "the helper files could not be verified" }
+        if error is HistoryBackupError { return "the history backup step failed" }
+        if error is ValidationFailure { return "the configuration check failed" }
+        return "a file or command operation failed"
+    }
+
+    /// Whether another try, after a short pause, can reasonably succeed (a slow shutdown rather than a refusal).
+    public static func isTransient(_ error: Error) -> Bool {
+        if error is ControlError { return true }
+        if let error = error as? MigrationError, case .failed = error { return true }
+        return false
+    }
+
+    public var summary: String {
+        recovery.isEmpty ? "while \(stage): \(category)" : "while \(stage): \(category); restoring then stopped because \(recovery)"
+    }
+}
+
 public struct UpdateProgress: Equatable {
     /// 0...1. It only reaches 1 when the update is finished and verified.
     public let fraction: Double
@@ -55,12 +109,20 @@ public final class UpdateProgressReporter: @unchecked Sendable {
     private var fraction = 0.0
     private var step = UpdateStage.checking.title
     private var complete = false
+    private var failureDetail: UpdateFailureDetail?
 
     public init(_ handler: @escaping (UpdateProgress) -> Void = { _ in }) { self.handler = handler }
 
     public func setHandler(_ handler: @escaping (UpdateProgress) -> Void) {
         lock.withLock { self.handler = handler }
     }
+
+    /// The title of the stage that was running (it is not changed by `note`).
+    public var stageTitle: String { lock.withLock { stage.title } }
+
+    public var failure: UpdateFailureDetail? { lock.withLock { failureDetail } }
+
+    public func recordFailure(_ detail: UpdateFailureDetail) { lock.withLock { failureDetail = detail } }
 
     public var current: UpdateProgress {
         lock.withLock { UpdateProgress(fraction: fraction, step: step, complete: complete) }

@@ -28,13 +28,16 @@ public struct MigrationService {
     public let verifyStarted: (URL, WatcherSnapshot, Date) throws -> Void
     public let validateConfig: (String, URL, URL) throws -> Void
     public let requireHealthy: (URL) throws -> Void
+    let pause: (TimeInterval) -> Void
 
     public init(home: URL = FileManager.default.homeDirectoryForCurrentUser, runner: CommandRunning = ProcessRunner(),
                 captureProcesses: @escaping (URL, URL) throws -> [Int32],
                 verifyStopped: @escaping ([Int32]) throws -> Void,
                 verifyStarted: @escaping (URL, WatcherSnapshot, Date) throws -> Void,
                 validateConfig: @escaping (String, URL, URL) throws -> Void,
-                requireHealthy: @escaping (URL) throws -> Void) {
+                requireHealthy: @escaping (URL) throws -> Void,
+                pause: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) {
+        self.pause = pause
         self.home = home.standardizedFileURL
         self.runner = runner
         self.captureProcesses = captureProcesses
@@ -51,7 +54,7 @@ public struct MigrationService {
     private func plist(_ agent: Agent) -> URL { home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist") }
     private func backupPlist(_ agent: Agent) -> URL { backup.appendingPathComponent("\(agent.rawValue).plist") }
     private func stagedPlist(_ agent: Agent) -> URL { backup.appendingPathComponent("\(agent.rawValue).new.plist") }
-    private func client(_ root: URL) -> LaunchctlClient { LaunchctlClient(checkout: root, home: home, runner: runner) }
+    private func client(_ root: URL) -> LaunchctlClient { LaunchctlClient(checkout: root, home: home, runner: runner, pause: pause) }
     private func hash(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
     private func regular(_ url: URL) throws -> Data {
         let attrs = try FileManager.default.attributesOfItem(atPath: url.path)

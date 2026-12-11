@@ -4,9 +4,16 @@ import CryptoKit
 
 public enum ControlError: LocalizedError {
     case unavailable(String), failed(String), timedOut(String)
+    /// launchd did not do what `launchctl` asked. `code` is launchctl's last exit status (0 means it said yes but the
+    /// agent stayed loaded) and `tries` how many times it was asked. Neither contains paths or names.
+    case launchd(operation: String, code: Int32, tries: Int)
     public var errorDescription: String? {
         switch self {
         case .unavailable(let message), .failed(let message), .timedOut(let message): return message
+        case .launchd(let operation, let code, let tries):
+            return code == 0
+                ? "launchd accepted the request to \(operation) an agent, but it stayed loaded (\(tries) tries)."
+                : "launchd refused to \(operation) an agent (launchctl exit code \(code), \(tries) tries)."
         }
     }
     public var diagnosticCode: String {
@@ -26,6 +33,7 @@ public enum ControlError: LocalizedError {
             }
         case .failed: return "command_failed"
         case .timedOut: return "command_timeout"
+        case .launchd: return "launchd_refused"
         }
     }
 }
@@ -97,12 +105,16 @@ public struct LaunchctlClient: AgentClient {
     public let home: URL
     public let uid: UInt32
     public let runner: CommandRunning
+    /// Waits between retries; tests replace it so they do not really sleep.
+    public let pause: (TimeInterval) -> Void
     public init(checkout: URL, home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                uid: UInt32 = getuid(), runner: CommandRunning = ProcessRunner()) {
+                uid: UInt32 = getuid(), runner: CommandRunning = ProcessRunner(),
+                pause: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) {
         self.checkout = checkout.standardizedFileURL
         self.home = home.standardizedFileURL
         self.uid = uid
         self.runner = runner
+        self.pause = pause
     }
     private var domain: String { "gui/\(uid)" }
     public var isManaged: Bool {
@@ -217,17 +229,64 @@ public struct LaunchctlClient: AgentClient {
         }
         return args[0]
     }
-    public func loaded(_ agent: Agent) throws -> Bool {
-        guard try runner.run("/bin/launchctl", ["print", domain], timeout: 5) == 0 else {
-            throw ControlError.unavailable("The logged-in GUI launchd session is unavailable.")
+    public func loaded(_ agent: Agent) throws -> Bool { try snapshot(agent).isLoaded }
+
+    /// What `launchctl print` reports about one owned agent. `state` is empty and `pid` 0 when launchd did not say.
+    public struct AgentSnapshot: Equatable {
+        public let isLoaded: Bool
+        public let state: String
+        public let pid: Int32
+        static let notLoaded = AgentSnapshot(isLoaded: false, state: "", pid: 0)
+    }
+
+    public func snapshot(_ agent: Agent) throws -> AgentSnapshot {
+        // Right after login or a restart the GUI domain can briefly refuse to answer, so ask a few times.
+        var domainReady = false
+        for attempt in 0..<Self.domainChecks {
+            if attempt > 0 { pause(1) }
+            if try runner.run("/bin/launchctl", ["print", domain], timeout: 15) == 0 { domainReady = true; break }
         }
-        let (status, output) = try runner.capture("/bin/launchctl", ["print", "\(domain)/\(agent.rawValue)"], timeout: 5)
-        guard status == 0 else { return false }
-        let expected = "path = \(plist(agent).path)"
-        guard output.split(separator: "\n").contains(where: { $0.trimmingCharacters(in: .whitespaces) == expected }) else {
+        guard domainReady else { throw ControlError.unavailable("The logged-in GUI launchd session is unavailable.") }
+        let (status, output) = try runner.capture("/bin/launchctl", ["print", "\(domain)/\(agent.rawValue)"], timeout: 15)
+        guard status == 0 else { return .notLoaded }
+        let lines = output.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard lines.contains("path = \(plist(agent).path)") else {
             throw ControlError.unavailable("Loaded agent does not match the owned agent file; refusing to control it.")
         }
-        return true
+        var state = ""
+        var pid: Int32 = 0
+        for line in lines {
+            if state.isEmpty, line.hasPrefix("state = ") { state = String(line.dropFirst(8)) }
+            if pid == 0, line.hasPrefix("pid = "), let value = Int32(line.dropFirst(6)) { pid = value }
+        }
+        return AgentSnapshot(isLoaded: true, state: state, pid: pid)
+    }
+    static let domainChecks = 3
+    static let transitionalStates = ["spawn", "not running", "exit", "waiting", "starting"]
+
+    /// Waits until both agents have been running, with unchanged process ids, for `window` seconds, so an update does
+    /// not start while the app or launchd is still starting or restarting them. Returns false if that does not happen
+    /// within `timeout` seconds. Only clearly transitional states (such as "spawn scheduled") count as unsettled; a launchd that reports nothing recognisable counts as settled.
+    public func agentsAreStable(window: TimeInterval = 6, timeout: TimeInterval = 30, interval: TimeInterval = 1) -> Bool {
+        let needed = max(1, Int((window / interval).rounded(.up)))
+        let limit = max(needed + 1, Int((timeout / interval).rounded(.up)))
+        var previous: [Int32] = []
+        var streak = 0
+        for poll in 0..<limit {
+            if poll > 0 { pause(interval) }
+            var pids: [Int32] = []
+            var running = true
+            for agent in Agent.allCases {
+                guard let snap = try? snapshot(agent), snap.isLoaded else { running = false; break }
+                // Only states that clearly mean "in transition" hold the update back, so an unexpected word never blocks it.
+                if Self.transitionalStates.contains(where: { snap.state.lowercased().contains($0) }) { running = false; break }
+                pids.append(snap.pid)
+            }
+            if running && (streak == 0 || pids == previous) { streak += 1 } else { streak = running ? 1 : 0 }
+            previous = pids
+            if streak > needed { return true }
+        }
+        return false
     }
     public func bootstrap(_ agent: Agent) throws {
         guard try installed(agent) else { throw ControlError.unavailable("Agent not installed. Run install-agent in Terminal.") }
@@ -238,10 +297,35 @@ public struct LaunchctlClient: AgentClient {
     }
     public func bootout(_ agent: Agent) throws {
         guard try installed(agent) else { throw ControlError.unavailable("Agent ownership cannot be verified.") }
-        guard try runner.run("/bin/launchctl", ["bootout", "\(domain)/\(agent.rawValue)"], timeout: 10) == 0 else {
-            throw ControlError.failed("Could not stop \(agent.rawValue).")
+        // launchd can answer "no" (for example exit code 5) while the agent is still starting up or already shutting
+        // down, and killing `launchctl` after a timeout does not cancel a teardown that is under way. So the exit code
+        // is never trusted on its own: after each try the real state is read with `launchctl print`, an agent that is
+        // gone counts as stopped, and a refusal is retried a few times with a growing pause.
+        var code: Int32 = 0
+        for attempt in 0..<Self.bootoutAttempts {
+            if attempt > 0 { pause(Self.bootoutBackoff * Double(1 << (attempt - 1))) }
+            var timedOut = false
+            do { code = try runner.run("/bin/launchctl", ["bootout", "\(domain)/\(agent.rawValue)"], timeout: Self.bootoutTimeout) }
+            catch ControlError.timedOut { timedOut = true }
+            if !timedOut && code == 0 { return }
+            if waitUntilGone(agent, limit: timedOut ? Self.teardownWait : 0) { return }
+            if timedOut { throw ControlError.timedOut("Stopping \(agent.rawValue) took too long.") }
+        }
+        throw ControlError.launchd(operation: "stop", code: code, tries: Self.bootoutAttempts)
+    }
+    private func waitUntilGone(_ agent: Agent, limit: TimeInterval) -> Bool {
+        var waited: TimeInterval = 0
+        while true {
+            if (try? loaded(agent)) == false { return true }
+            if waited >= limit { return false }
+            pause(0.5)
+            waited += 0.5
         }
     }
+    static let bootoutTimeout: TimeInterval = 40
+    static let teardownWait: TimeInterval = 60
+    static let bootoutAttempts = 4
+    static let bootoutBackoff: TimeInterval = 1
     public func kickstart(_ agent: Agent) throws {
         guard try installed(agent) else { throw ControlError.unavailable("Agent ownership cannot be verified.") }
         try verifyExecution()
@@ -254,10 +338,14 @@ public struct LaunchctlClient: AgentClient {
 public struct AgentController {
     public let client: AgentClient
     public let verifyWatcher: () throws -> Void
-    public init(client: AgentClient, verifyWatcher: @escaping () throws -> Void) {
+    let pause: (TimeInterval) -> Void
+    public init(client: AgentClient, verifyWatcher: @escaping () throws -> Void,
+                pause: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) {
         self.client = client
         self.verifyWatcher = verifyWatcher
+        self.pause = pause
     }
+    static let settleChecks = 40
     private func requireInstalled() throws {
         for agent in Agent.allCases {
             guard try client.installed(agent) else {
@@ -283,7 +371,13 @@ public struct AgentController {
         for agent in [Agent.watcher, Agent.chrome] {
             if try client.loaded(agent) {
                 try client.bootout(agent)
-                guard try !client.loaded(agent) else { throw ControlError.failed("Agent remains loaded after stopping.") }
+                // launchd can still list an agent for a moment after it said yes (it is shutting down).
+                var checks = 0
+                while try client.loaded(agent) {
+                    checks += 1
+                    if checks > Self.settleChecks { throw ControlError.launchd(operation: "stop", code: 0, tries: 1) }
+                    pause(0.5)
+                }
             }
         }
     }

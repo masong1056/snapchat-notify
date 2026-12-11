@@ -162,6 +162,12 @@ public struct AutoRuntimeUpdater {
             return AutoRuntimeReport(.notReady, "Waiting: monitoring has not reported a verified healthy state yet; it will check again.",
                                      waitable: true)
         }
+        // Starting or restarting the agents is still in flight right after the app launches, and launchd refuses to
+        // stop an agent in that state. Wait until they have settled; this does not use up the one attempt.
+        guard service.agentsAreStable() else {
+            return AutoRuntimeReport(.notReady, "Waiting: the background agents are still starting or restarting; it will check again.",
+                                     waitable: true)
+        }
         // Written before the attempt so that nothing, not even a crash, can make the same update loop.
         guard store.write(appBuild: appBuild, appVersion: appVersion, target: target, outcome: "attempting", now: now()) else {
             return AutoRuntimeReport(.notReady, "Waiting: the attempt could not be recorded, so nothing was changed.")
@@ -172,9 +178,12 @@ public struct AutoRuntimeUpdater {
             let pending = ((try? service.journal())?.state ?? "") == "pending"
             store.write(appBuild: appBuild, appVersion: appVersion, target: target,
                         outcome: pending ? "recovery" : "failed", now: now())
+            // Failures before anything was changed are not recorded by the service, so they are described here.
+            let detail = service.progress.failure
+                ?? UpdateFailureDetail(stage: service.progress.stageTitle.lowercased(), category: UpdateFailureDetail.category(of: error))
             return AutoRuntimeReport(.failed(rolledBack: !pending), pending
-                ? "Failed: the update was interrupted and needs Recover runtime update."
-                : "Failed: the update was rolled back (\(Self.publicReason(error))).")
+                ? "Failed: the update was interrupted \(detail.summary); it needs Recover runtime update."
+                : "Failed: the update was rolled back \(detail.summary).", detail: detail.summary)
         }
         store.write(appBuild: appBuild, appVersion: appVersion, target: target, outcome: "updated", now: now())
         service.progress.finish()
@@ -194,10 +203,13 @@ public struct AutoRuntimeReport: Equatable {
     /// True only for "monitoring is not healthy yet", which a short wait can fix. Refusals such as an unfinished
     /// setup are not waited for.
     public let waitable: Bool
-    init(_ outcome: AutoRuntimeOutcome, _ reason: String, waitable: Bool = false) {
+    /// For a failed update: where it stopped and why, in fixed words (no paths or names). Empty otherwise.
+    public let detail: String
+    init(_ outcome: AutoRuntimeOutcome, _ reason: String, waitable: Bool = false, detail: String = "") {
         self.outcome = outcome
         self.reason = reason
         self.waitable = waitable
+        self.detail = detail
     }
 }
 

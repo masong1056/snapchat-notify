@@ -90,7 +90,7 @@ public final class FinalizingUpdate: @unchecked Sendable {
     }
 
     private func conclude(_ report: AutoRuntimeReport) {
-        let message: String
+        var message: String
         let phase: FinalizingPhase
         switch report.outcome {
         case .updated:
@@ -107,6 +107,7 @@ public final class FinalizingUpdate: @unchecked Sendable {
             message = rolledBack
                 ? "The update did not complete, so the previous helper was restored and monitoring continues. Your settings and sign-in were not changed. You can try again from Advanced > Diagnostics > Preview runtime update…."
                 : "The update was interrupted. Backups were kept. Use Recover runtime update in Advanced > Diagnostics."
+            if !report.detail.isEmpty { message += " It stopped \(report.detail)." }
         }
         publish { old in
             // A bar that reaches 100% means the update is really done; any other ending keeps the real position.

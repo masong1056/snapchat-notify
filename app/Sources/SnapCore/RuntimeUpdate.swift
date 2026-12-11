@@ -46,6 +46,7 @@ public struct RuntimeUpdateService {
     /// Receives the real stages of an update (for the "Finalizing update" screen). It does nothing unless a
     /// handler is set, and it never changes what the update does.
     public let progress: UpdateProgressReporter
+    let pause: (TimeInterval) -> Void
 
     public init(home: URL = FileManager.default.homeDirectoryForCurrentUser, runner: CommandRunning = ProcessRunner(),
                 captureProcesses: @escaping (URL, URL) throws -> [Int32],
@@ -54,7 +55,9 @@ public struct RuntimeUpdateService {
                 validateConfig: @escaping (String, URL, URL) throws -> Void,
                 requireHealthy: @escaping (URL) throws -> Void,
                 checkpoint: @escaping (String) throws -> Void = { _ in },
-                progress: UpdateProgressReporter = UpdateProgressReporter()) {
+                progress: UpdateProgressReporter = UpdateProgressReporter(),
+                pause: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) {
+        self.pause = pause
         self.home = home.standardizedFileURL
         self.runner = runner
         self.captureProcesses = captureProcesses
@@ -75,7 +78,9 @@ public struct RuntimeUpdateService {
     private var contactsDatabase: URL { data.appendingPathComponent("contacts.sqlite") }
     private func stage(_ id: String) -> URL { root.appendingPathComponent(".runtime-update-\(id)") }
     private func plist(_ agent: Agent) -> URL { home.appendingPathComponent("Library/LaunchAgents/\(agent.rawValue).plist") }
-    private func client() -> LaunchctlClient { LaunchctlClient(checkout: root, home: home, runner: runner) }
+    private func client() -> LaunchctlClient { LaunchctlClient(checkout: root, home: home, runner: runner, pause: pause) }
+    /// True once both agents have been running, unchanged, for a few seconds (see `LaunchctlClient.agentsAreStable`).
+    public func agentsAreStable() -> Bool { client().agentsAreStable() }
     private func digest(_ value: Data) -> String { SHA256.hash(data: value).map { String(format: "%02x", $0) }.joined() }
     private func digestFile(_ url: URL) throws -> String {
         var metadata = stat()
@@ -286,7 +291,7 @@ public struct RuntimeUpdateService {
             let processes = try captureProcesses(root, root)
             phase = "stopping agents"
             progress.report(.stopping, 0)
-            try AgentController(client: client(), verifyWatcher: {}).stop()
+            try AgentController(client: client(), verifyWatcher: {}, pause: pause).stop()
             progress.report(.stopping, 0.5)
             try verifyStopped(processes)
             progress.report(.stopping, 1)
@@ -389,12 +394,35 @@ public struct RuntimeUpdateService {
             progress.report(.verifying, 1)
         } catch {
             let reason = updateReason(error)
+            let category = UpdateFailureDetail.category(of: error)
+            progress.recordFailure(UpdateFailureDetail(stage: phase, category: category))
             progress.note("Something went wrong; restoring the previous helper")
-            do { try recoverLocked() }
-            catch { throw MigrationError.recovery("Runtime update failed while \(phase) (\(reason)); automatic recovery did not finish (\(updateReason(error))). Use Recover runtime update; backups were retained.") }
+            do { try recoverWithRetries() }
+            catch {
+                progress.recordFailure(UpdateFailureDetail(stage: phase, category: category,
+                                                           recovery: UpdateFailureDetail.category(of: error)))
+                throw MigrationError.recovery("Runtime update failed while \(phase) (\(reason)); automatic recovery did not finish (\(updateReason(error))). Use Recover runtime update; backups were retained.")
+            }
             throw MigrationError.failed("Runtime update failed while \(phase) (\(reason)). The previous runtime and agents were restored; backups were retained.")
         }
     }
+
+    /// A slow shutdown (a busy Chrome on a slow Mac) can make the first restore attempt fail even though the same
+    /// step succeeds a few seconds later. Recovery is safe to repeat, so transient failures get a few more tries.
+    private func recoverWithRetries() throws {
+        var attempt = 1
+        while true {
+            do { return try recoverLocked() }
+            catch {
+                guard attempt < Self.recoveryAttempts, UpdateFailureDetail.isTransient(error) else { throw error }
+                attempt += 1
+                progress.note("Still restoring the previous helper (try \(attempt) of \(Self.recoveryAttempts))")
+                pause(Self.recoveryPause)
+            }
+        }
+    }
+    static let recoveryAttempts = 3
+    static let recoveryPause: TimeInterval = 10
 
     public func recover() throws {
         try locked { try recoverLocked() }
