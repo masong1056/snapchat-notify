@@ -199,6 +199,13 @@ public struct RuntimeUpdateService {
         try locked { try updateLocked(bundled: bundled, approved: approved) }
     }
 
+    /// The same health gate `update` applies first, as a yes/no question for the automatic update.
+    public func isHealthy() -> Bool {
+        do { try requireHealthy(root); return true }
+        catch let error as ControlError where error.isChromeUpdatedWhileRunning { return true }
+        catch { return false }
+    }
+
     private func updateLocked(bundled: URL, approved: RuntimeUpdatePreview) throws {
         let preview = try preview(bundled: bundled)
         guard preview.oldRuntimeHash == approved.oldRuntimeHash, preview.newRuntimeHash == approved.newRuntimeHash,

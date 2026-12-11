@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.3
+
+- **Version 1.3.3 (build 8), a coordinated release of Snapchat Notify and Snapchat Notify Remote for macOS.** Snapchat Notify now updates its own background helper after an app update, so the manual runtime update is no longer needed in the normal case. Snapchat Notify Remote has no changes; its version just moves with the pair. Because this build is the first to do it, it applies its bundled helper the first time it runs; older builds do not.
+
+- **Windows and Linux: coming later (not available yet).** Snapchat Notify Remote is available for macOS only for now. No date is promised.
+
+- **Automatic runtime update:** the first time a new build runs and the bundled helper differs from the installed one, the app applies it by itself through the same safe path as **Preview runtime update…** (private backup, validation, swap, restart of the two agents, health check, rollback if the new helper does not start or fails its check). It only runs for an existing, healthy managed setup, never during first setup, a profile switch, a migration or an unfinished update, never from an older app build than one that already handled the install, and does nothing when the versions match. Settings, sign-in, the Chrome profile and Keychain items are not touched. The Overview shows "Updated background helper to <version>". It makes at most one attempt per bundled helper, recorded before it starts, so a failing update cannot loop; after a failed attempt and rollback it stops, shows a notice, and **Preview runtime update…** stays available to retry. Monitoring stops briefly while it runs. The separate Remote gateway still needs **Restart Remote** to pick up new helper code.
+- **Docs:** the user guide, reference, README, in-app Help, Remote guide and release notes no longer say that nothing updates the helper automatically.
+
 ## 1.3.2
 
 - **Version 1.3.2 (build 7), a coordinated release of Snapchat Notify and Snapchat Notify Remote for macOS.** Snapchat Notify now recovers by itself when the Snapchat tab in its private Chrome keeps crashing with "Aw, Snap! Error code: 5". Snapchat Notify Remote has no changes; its version just moves with the pair. **Snapchat Notify needs a runtime update** after installing (the helper changed); the app offers it under Advanced ▸ Diagnostics.

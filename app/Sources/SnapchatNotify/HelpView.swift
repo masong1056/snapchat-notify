@@ -40,7 +40,7 @@ enum HelpContent {
         HelpTopic(id: "privacy", title: "Privacy",
                   body: "There’s no telemetry and the app sends none of your names, settings or Snapchat activity anywhere. The one connection it makes itself is the update check to GitHub, which you can turn off in Settings. The app is ad-hoc signed and not notarized by Apple, so macOS may need you to choose Open Anyway in Privacy & Security on first launch."),
         HelpTopic(id: "updates", title: "Updates",
-                  body: "The app menu has “Check for Updates…” and Settings has a switch for automatic checks (on by default). The app always asks before installing. An update replaces only the app; if Diagnostics later says the monitoring runtime differs, review it there. Updates are found only if the project’s GitHub releases are publicly reachable."),
+                  body: "The app menu has “Check for Updates…” and Settings has a switch for automatic checks (on by default). The app always asks before installing. An update replaces the app, and from version 1.3.3 the new app also updates the background helper by itself on its first launch (with a backup and automatic rollback). If that fails, the Overview says so and Diagnostics has “Preview runtime update…” to retry. Updates are found only if the project’s GitHub releases are publicly reachable."),
         HelpTopic(id: "more", title: "More details",
                   body: "The full guide is the README.md file in the project folder, with more guides in its docs folder. They are also in the project’s GitHub repository (github.com/masong1056/snapchat-notify)."),
         HelpTopic(id: "where", title: "Where things are stored",
