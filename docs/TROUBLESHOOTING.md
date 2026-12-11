@@ -15,6 +15,10 @@ A healthy status only means the private Chrome responded and the Snapchat page r
 
 The two background services (Chrome and the watcher) need your logged-in desktop session; an SSH login alone is not enough. Use **Start** in the app or menu bar after login. If macOS lists them in its login or background item settings, that is expected. Ownership or changed-file errors must be resolved, not bypassed; the app refuses to act on files whose ownership it cannot verify.
 
+## The background helper did not update by itself after an app update
+
+From version 1.3.3 the app applies its bundled helper (runtime) on the first launch of a new build. Open **Advanced > Diagnostics**: the line **Automatic helper update:** says in plain words what the last check decided (no paths or names). **Up to date** means the helper already matches this app's; some releases ship an identical helper, so there was nothing to apply (1.3.2 and 1.3.3 are identical). **Waiting:** means a safe condition is not met yet (monitoring not healthy, setup or a profile switch unfinished, an earlier update needing recovery); the app checks again about once a minute while it is open. **Skipped:** means it was already tried once for this helper, or a newer app build handled the install; it is not retried by itself. If it keeps saying Waiting, or says Skipped or Failed, use **Preview runtime update…** (it states its own refusal reason). The line resets each time the app starts and does not survive quitting, so read it before quitting.
+
 ## Setup, update, move, profile switch or removal was interrupted
 
 Use the recovery action the app offers (for example **Recover runtime update**, **Recover migration**, **Recover profile switch**, or resuming removal). Keep the retained backups and **do not start a second watcher meanwhile**. If recovery fails, copy only the sanitized diagnostic and preserve all files; do not overwrite changed LaunchAgent files. For an interrupted first setup, the app offers to continue and keeps what it already created.

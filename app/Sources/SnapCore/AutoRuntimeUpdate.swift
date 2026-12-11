@@ -112,27 +112,46 @@ public struct AutoRuntimeUpdater {
 
     /// At most one automatic attempt is made per bundled runtime. After a failed attempt (rolled back) nothing is
     /// retried automatically; the manual button stays available.
-    public func run(bundled: URL) -> AutoRuntimeOutcome {
-        guard appBuild > 0, Self.validVersion(appVersion),
-              let installed = Self.manifestDigest(service.root.appendingPathComponent("runtime")),
-              let target = Self.manifestDigest(bundled) else { return .notReady }
+    public func run(bundled: URL) -> AutoRuntimeOutcome { evaluate(bundled: bundled).outcome }
+
+    /// Same as `run`, plus a short plain-language reason (no paths, names or secrets) for Diagnostics, so a skipped
+    /// or waiting check can be told apart from one that never ran.
+    public func evaluate(bundled: URL) -> AutoRuntimeReport {
+        guard appBuild > 0, Self.validVersion(appVersion) else {
+            return AutoRuntimeReport(.notReady, "Waiting: this app build has no readable version number.")
+        }
+        guard let installed = Self.manifestDigest(service.root.appendingPathComponent("runtime")) else {
+            return AutoRuntimeReport(.notReady, "Waiting: the installed helper has no readable manifest.")
+        }
+        guard let target = Self.manifestDigest(bundled) else {
+            return AutoRuntimeReport(.notReady, "Waiting: this app's bundled helper has no readable manifest.")
+        }
         let store = AutoRuntimeStateStore(root: service.root)
         let record = store.read()
-        if record.present && record.appBuild > appBuild { return .notNeeded }
+        if record.present && record.appBuild > appBuild {
+            return AutoRuntimeReport(.notNeeded, "Skipped: a newer app build already handled this install, so this older build leaves the helper alone.")
+        }
         if installed == target {
             if !record.present || record.target != target {
                 store.write(appBuild: appBuild, appVersion: appVersion, target: target, outcome: "current", now: now())
             }
-            return .upToDate
+            return AutoRuntimeReport(.upToDate, "Up to date: the installed helper already matches this app's bundled helper.")
         }
-        if record.present && record.target == target { return .notNeeded }
+        if record.present && record.target == target {
+            return AutoRuntimeReport(.notNeeded, "Skipped: an automatic update to this bundled helper was already attempted (\(record.outcome)) and is not retried by itself. Use Preview runtime update… to try again.")
+        }
         let preview: RuntimeUpdatePreview
-        do { preview = try service.preview(bundled: bundled) } catch { return .notReady }
-        guard preview.targetSchema >= preview.originalSchema else { return .notNeeded }
-        guard service.isHealthy() else { return .notReady }
+        do { preview = try service.preview(bundled: bundled) }
+        catch { return AutoRuntimeReport(.notReady, "Waiting: \(Self.publicReason(error))") }
+        guard preview.targetSchema >= preview.originalSchema else {
+            return AutoRuntimeReport(.notNeeded, "Skipped: the bundled helper uses an older history format than the installed one.")
+        }
+        guard service.isHealthy() else {
+            return AutoRuntimeReport(.notReady, "Waiting: monitoring has not reported a verified healthy state yet; it will check again.")
+        }
         // Written before the attempt so that nothing, not even a crash, can make the same update loop.
         guard store.write(appBuild: appBuild, appVersion: appVersion, target: target, outcome: "attempting", now: now()) else {
-            return .notReady
+            return AutoRuntimeReport(.notReady, "Waiting: the attempt could not be recorded, so nothing was changed.")
         }
         do {
             try service.update(bundled: bundled, approved: preview)
@@ -140,10 +159,27 @@ public struct AutoRuntimeUpdater {
             let pending = ((try? service.journal())?.state ?? "") == "pending"
             store.write(appBuild: appBuild, appVersion: appVersion, target: target,
                         outcome: pending ? "recovery" : "failed", now: now())
-            return .failed(rolledBack: !pending)
+            return AutoRuntimeReport(.failed(rolledBack: !pending), pending
+                ? "Failed: the update was interrupted and needs Recover runtime update."
+                : "Failed: the update was rolled back (\(Self.publicReason(error))).")
         }
         store.write(appBuild: appBuild, appVersion: appVersion, target: target, outcome: "updated", now: now())
-        return .updated
+        return AutoRuntimeReport(.updated, "Updated: the bundled helper was applied.")
+    }
+
+    /// Only the app's own fixed refusal messages are shown; anything else is reduced to a generic sentence.
+    static func publicReason(_ error: Error) -> String {
+        error is MigrationError || error is ControlError || error is RuntimeError || error is HistoryBackupError
+            ? error.localizedDescription : "A local file or command operation failed."
+    }
+}
+
+public struct AutoRuntimeReport: Equatable {
+    public let outcome: AutoRuntimeOutcome
+    public let reason: String
+    init(_ outcome: AutoRuntimeOutcome, _ reason: String) {
+        self.outcome = outcome
+        self.reason = reason
     }
 }
 

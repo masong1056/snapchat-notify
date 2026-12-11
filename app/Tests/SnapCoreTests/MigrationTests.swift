@@ -882,17 +882,17 @@ final class MigrationTests: XCTestCase {
         XCTAssertEqual(try migration.journal()?.state, "pending")
         XCTAssertTrue(f.runner.loaded.isEmpty)
     }
-    private func updatedBundle(_ f: Fixture) throws -> URL {
-        let next = f.bundle.deletingLastPathComponent().appendingPathComponent("updated-bundle")
+    private func updatedBundle(_ f: Fixture, marker: String = "") throws -> URL {
+        let next = f.bundle.deletingLastPathComponent().appendingPathComponent("updated-bundle" + marker)
         try FileManager.default.copyItem(at: f.bundle, to: next)
-        let cli = Data("updated backend".utf8)
+        let cli = Data("updated backend\(marker)".utf8)
         try cli.write(to: next.appendingPathComponent("helper/cli.js"))
         let url = next.appendingPathComponent("manifest.json")
         var object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
         var files = try XCTUnwrap(object["files"] as? [String: String])
         files["helper/cli.js"] = SHA256.hash(data: cli).map { String(format: "%02x", $0) }.joined()
         object["files"] = files
-        object["bundle"] = String(repeating: "b", count: 64)
+        object["bundle"] = String(repeating: marker.isEmpty ? "b" : "d", count: 64)
         object["historySchema"] = 2
         try JSONSerialization.data(withJSONObject: object).write(to: url)
         return next
@@ -1214,5 +1214,63 @@ final class MigrationTests: XCTestCase {
         XCTAssertTrue(store.write(appBuild: 9, appVersion: "1.3.4", target: other, outcome: "updated", now: Date()))
         XCTAssertEqual(autoUpdater(f, build: 8).run(bundled: next), .notNeeded)
         XCTAssertEqual(try installedManifest(f), old)
+    }
+    func testAutoRuntimeUpdateExplainsEveryDecision() throws {
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let next = try updatedBundle(f)
+        let root = updater(f).root
+        XCTAssertTrue(autoUpdater(f).evaluate(bundled: f.bundle).reason.hasPrefix("Up to date"))
+        let unhealthy = autoUpdater(f, healthy: { _ in throw MigrationError.failed("not healthy") }).evaluate(bundled: next)
+        XCTAssertEqual(unhealthy.outcome, .notReady)
+        XCTAssertTrue(unhealthy.reason.hasPrefix("Waiting: monitoring has not reported"))
+        try JSONSerialization.data(withJSONObject: ["version": 1, "state": "pending"]).write(to: root.appendingPathComponent("fresh-setup.json"))
+        let setup = autoUpdater(f).evaluate(bundled: next)
+        XCTAssertEqual(setup.outcome, .notReady)
+        XCTAssertTrue(setup.reason.hasPrefix("Waiting: Finish the first setup"))
+        try FileManager.default.removeItem(at: root.appendingPathComponent("fresh-setup.json"))
+        let applied = autoUpdater(f).evaluate(bundled: next)
+        XCTAssertEqual(applied.outcome, .updated)
+        XCTAssertTrue(applied.reason.hasPrefix("Updated"))
+        for report in [unhealthy, setup, applied] {
+            XCTAssertFalse(report.reason.contains("/"), "reasons must not contain paths")
+            XCTAssertFalse(report.reason.contains(NSHomeDirectory()))
+        }
+        let older = autoUpdater(f, build: 7).evaluate(bundled: f.bundle)
+        XCTAssertEqual(older.outcome, .notNeeded)
+        XCTAssertTrue(older.reason.hasPrefix("Skipped: a newer app build"))
+    }
+    func testAutoRuntimeUpdateAfterSparkleRelaunchWithRuntimeUpdatedByHandBefore() throws {
+        // 1.3.2 installed and its runtime applied by hand (a completed journal, no auto record); 1.3.3 ships the same runtime.
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let bundle132 = try updatedBundle(f)
+        let manual = updater(f)
+        try manual.update(bundled: bundle132, approved: manual.preview(bundled: bundle132))
+        XCTAssertEqual(try manual.journal()?.state, "complete")
+        f.runner.calls.removeAll()
+        let relaunch = autoUpdater(f, build: 8).evaluate(bundled: bundle132)
+        XCTAssertEqual(relaunch.outcome, .upToDate)
+        XCTAssertTrue(f.runner.calls.isEmpty)
+        XCTAssertNil(AutoRuntimeNotice.read(root: manual.root, appBuild: 8))
+    }
+    func testAutoRuntimeUpdateAfterSparkleRelaunchRetriesUntilHealthyThenStops() throws {
+        // The old runtime is installed (manual update at an earlier journal state "complete"), the new app starts while
+        // monitoring is still warming up, and later checks (separate updater instances, as after relaunches) succeed.
+        let f = try fixture()
+        try service(f).migrate(source: f.source, bundled: f.bundle)
+        let bundle132 = try updatedBundle(f)
+        let manual = updater(f)
+        try manual.update(bundled: bundle132, approved: manual.preview(bundled: bundle132))
+        let bundle133 = try updatedBundle(f, marker: "1.3.3")
+        XCTAssertEqual(autoUpdater(f, healthy: { _ in throw MigrationError.failed("warming up") }).run(bundled: bundle133), .notReady)
+        XCTAssertEqual(autoUpdater(f, healthy: { _ in throw MigrationError.failed("warming up") }).run(bundled: bundle133), .notReady)
+        XCTAssertFalse(AutoRuntimeStateStore(root: manual.root).read().present)
+        XCTAssertEqual(autoUpdater(f).run(bundled: bundle133), .updated)
+        XCTAssertEqual(try installedManifest(f), try Data(contentsOf: bundle133.appendingPathComponent("manifest.json")))
+        f.runner.calls.removeAll()
+        XCTAssertEqual(autoUpdater(f).run(bundled: bundle133), .upToDate)
+        XCTAssertTrue(f.runner.calls.isEmpty)
+        XCTAssertEqual(AutoRuntimeNotice.read(root: manual.root, appBuild: 8)?.kind, .updated)
     }
 }

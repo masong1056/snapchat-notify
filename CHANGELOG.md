@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.4
+
+- **Version 1.3.4 (build 9), a coordinated release of Snapchat Notify and Snapchat Notify Remote for macOS.** Snapchat Notify Remote has no changes; its version just moves with the pair.
+
+- **Windows and Linux: coming later (not available yet).** Snapchat Notify Remote is available for macOS only for now. No date is promised.
+
+- **Automatic helper update: you can now see why it did or did not run.** Advanced > Diagnostics has an **Automatic helper update:** line with the last decision in plain words (up to date, waiting and why, skipped, failed, updated). It holds no paths, names or secrets and is kept in memory only. Every refusal reason is reported, including the setup states the app was already waiting on. The check now also runs at the same priority as the manual **Preview runtime update…**: its health probe waits on another task, and at the lower priority it used before it may have been starved on a busy older Mac and left waiting. That is a suspected cause, not a confirmed one. The update path itself is unchanged. Note that 1.3.2 and 1.3.3 ship an identical helper, so an install whose helper was already updated by hand for 1.3.2 correctly has nothing to apply in 1.3.3.
+- **Docs:** a troubleshooting entry explains how to read that line.
+
 ## 1.3.3
 
 - **Version 1.3.3 (build 8), a coordinated release of Snapchat Notify and Snapchat Notify Remote for macOS.** Snapchat Notify now updates its own background helper after an app update, so the manual runtime update is no longer needed in the normal case. Snapchat Notify Remote has no changes; its version just moves with the pair. Because this build is the first to do it, it applies its bundled helper the first time it runs; older builds do not.
