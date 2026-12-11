@@ -60,6 +60,10 @@ final class AppModel: ObservableObject {
     private var autoRuntimeLastCheck = Date.distantPast
     private var autoRuntimeChecks = 0
     @Published var autoRuntimeStatus = "Not checked yet in this session."
+    /// The blocking "Finalizing update" screen. Non-nil means nothing else in the window is reachable.
+    @Published var finalizing: FinalizingState?
+    private var finalizingRun: FinalizingUpdate?
+    var interfaceLocked: Bool { finalizing != nil }
     @Published var discoveryUnavailable = false
     @Published var navigationRequest: AppSection?
     @Published var modeRequest: InterfaceMode?
@@ -83,6 +87,7 @@ final class AppModel: ObservableObject {
     }
 
     var windowStatus: String {
+        if finalizing != nil { return "Finalizing update" }
         if busy || contactsLoading { return "Working…" }
         if uninstallComplete { return "Removed" }
         if installationAssessment == .recovery(.uninstall) { return "Needs attention" }
@@ -120,6 +125,68 @@ final class AppModel: ObservableObject {
                 await self?.autoUpdateRuntimeIfNeeded()
             }
         }
+        if !fixtureMode, finalizingIsNeeded() {
+            let run = FinalizingUpdate(version: AppBuild.version) { [weak self] state in
+                Task { @MainActor in self?.finalizingChanged(state) }
+            }
+            finalizingRun = run
+            finalizing = run.state
+            Task { @MainActor [weak self] in await self?.runFinalizing(run) }
+        }
+    }
+
+    /// The first launch of a new build against an older helper, in a working setup that is not mid-setup or
+    /// mid-recovery. The same gates as the background update, judged from files only so the screen can appear at once.
+    private func finalizingIsNeeded() -> Bool {
+        guard let checkout, LaunchctlClient(checkout: checkout).isManaged,
+              case .existing = installationAssessment, !migrationBlocked,
+              !profileAwaitingSignIn, !setupAwaitingSignIn,
+              let resources = Bundle.main.resourceURL, let build = AppBuild.number else { return false }
+        return AutoRuntimeUpdater(service: LiveMigrationChecks().runtimeUpdateService(), appBuild: build,
+                                  appVersion: AppBuild.version)
+            .needsUpdate(bundled: resources.appendingPathComponent("runtime"))
+    }
+
+    private func finalizingChanged(_ state: FinalizingState) {
+        guard finalizing != nil else { return }
+        finalizing = state
+        if state.phase == .finished {
+            // Let the full bar be seen for a moment, then open the app.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                if self?.finalizing?.phase == .finished { self?.finalizing = nil }
+            }
+        }
+    }
+
+    func dismissFinalizing() {
+        guard let state = finalizing, state.canContinue else { return }
+        finalizing = nil
+    }
+
+    private func runFinalizing(_ run: FinalizingUpdate) async {
+        guard let resources = Bundle.main.resourceURL, let build = AppBuild.number else { finalizing = nil; return }
+        busy = true
+        let bundle = resources.appendingPathComponent("runtime")
+        let version = AppBuild.version
+        // Overall limit: after this the screen offers Continue even if the update is still finishing.
+        let limit = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(FinalizingUpdate.defaultTimeout * 1_000_000_000))
+            if !Task.isCancelled { run.timeOut() }
+        }
+        let report: AutoRuntimeReport = await Task.detached(priority: .userInitiated) {
+            let updater = AutoRuntimeUpdater(service: LiveMigrationChecks().runtimeUpdateService(progress: run.progress),
+                                             appBuild: build, appVersion: version)
+            return run.run(updater: updater, bundled: bundle)
+        }.value
+        limit.cancel()
+        // The screen was only for an update that really ran; a postponed or unneeded one just opens the app.
+        if report.outcome == .notReady || report.outcome == .notNeeded || report.outcome == .upToDate {
+            finalizing = nil
+        }
+        finishAutoRuntime(report)
+        busy = false
+        await refresh()
     }
 
     private func applyInstallation(_ assessment: InstallationAssessment) {
@@ -367,7 +434,7 @@ final class AppModel: ObservableObject {
     /// manual runtime update (backup, validation, swap, health check, rollback). It never runs during setup, a
     /// pending recovery or another operation, and tries at most once per bundled runtime.
     func autoUpdateRuntimeIfNeeded() async {
-        guard !autoRuntimeConcluded, !fixtureMode else { return }
+        guard !autoRuntimeConcluded, !fixtureMode, finalizing?.phase != .running, finalizing?.phase != .timedOut else { return }
         guard let checkout, LaunchctlClient(checkout: checkout).isManaged else {
             autoRuntimeStatus = "Not applicable: no managed setup is selected."
             return
@@ -396,6 +463,14 @@ final class AppModel: ObservableObject {
             AutoRuntimeUpdater(service: LiveMigrationChecks().runtimeUpdateService(), appBuild: build, appVersion: version)
                 .evaluate(bundled: bundle)
         }.value
+        finishAutoRuntime(report)
+        busy = false
+        await refresh()
+    }
+
+    /// Records what an automatic update decided (Diagnostics line, recovery state), for both the background check
+    /// and the "Finalizing update" screen, so the two stay consistent.
+    private func finishAutoRuntime(_ report: AutoRuntimeReport) {
         let outcome = report.outcome
         autoRuntimeChecks += 1
         autoRuntimeStatus = "\(report.reason) (check \(autoRuntimeChecks), \(Date().formatted(date: .omitted, time: .shortened)))"
@@ -418,8 +493,6 @@ final class AppModel: ObservableObject {
             contactsRefreshedAt = nil
         }
         runtimePreview = nil
-        busy = false
-        await refresh()
     }
 
     var browserRecoveryFailed: Bool {
@@ -1140,20 +1213,20 @@ struct SnapchatNotifyApp: App {
             CommandMenu("Navigate") {
                 Button("Refresh") { Task { await model.refresh() } }
                     .keyboardShortcut("r", modifiers: .command)
-                    .disabled(model.guidedSetupActive)
+                    .disabled(model.guidedSetupActive || model.interfaceLocked)
                 Button("Simple mode") { model.modeRequest = .simple }
                     .keyboardShortcut("s", modifiers: [.command, .shift])
-                    .disabled(model.guidedSetupActive)
+                    .disabled(model.guidedSetupActive || model.interfaceLocked)
                 Button("Advanced mode") { model.modeRequest = .advanced }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
-                    .disabled(model.guidedSetupActive)
+                    .disabled(model.guidedSetupActive || model.interfaceLocked)
                 Divider()
-                Button("Overview") { model.navigationRequest = .dashboard }.keyboardShortcut("1", modifiers: .command).disabled(model.guidedSetupActive)
-                Button("People") { model.navigationRequest = .contacts }.keyboardShortcut("2", modifiers: .command).disabled(model.guidedSetupActive)
-                Button("Settings") { model.navigationRequest = .settings }.keyboardShortcut("3", modifiers: .command).disabled(model.guidedSetupActive)
-                Button("Activity") { model.navigationRequest = .history }.keyboardShortcut("4", modifiers: .command).disabled(model.guidedSetupActive)
-                Button("Diagnostics") { model.navigationRequest = .diagnostics }.keyboardShortcut("5", modifiers: .command).disabled(model.guidedSetupActive)
-                Button("Remote Devices") { model.navigationRequest = .remote }.keyboardShortcut("6", modifiers: .command).disabled(model.guidedSetupActive)
+                Button("Overview") { model.navigationRequest = .dashboard }.keyboardShortcut("1", modifiers: .command).disabled(model.guidedSetupActive || model.interfaceLocked)
+                Button("People") { model.navigationRequest = .contacts }.keyboardShortcut("2", modifiers: .command).disabled(model.guidedSetupActive || model.interfaceLocked)
+                Button("Settings") { model.navigationRequest = .settings }.keyboardShortcut("3", modifiers: .command).disabled(model.guidedSetupActive || model.interfaceLocked)
+                Button("Activity") { model.navigationRequest = .history }.keyboardShortcut("4", modifiers: .command).disabled(model.guidedSetupActive || model.interfaceLocked)
+                Button("Diagnostics") { model.navigationRequest = .diagnostics }.keyboardShortcut("5", modifiers: .command).disabled(model.guidedSetupActive || model.interfaceLocked)
+                Button("Remote Devices") { model.navigationRequest = .remote }.keyboardShortcut("6", modifiers: .command).disabled(model.guidedSetupActive || model.interfaceLocked)
             }
         }
         Window("Snapchat Notify Help", id: "help") { HelpView() }
@@ -1192,11 +1265,11 @@ struct MenuContent: View {
             openWindow(id: "main")
             NSApplication.shared.activate(ignoringOtherApps: true)
         }
-        Button("Open Settings") { open(.settings) }.disabled(model.guidedSetupActive)
-        Button("Open Activity in Advanced") { open(.history) }.disabled(model.guidedSetupActive)
+        Button("Open Settings") { open(.settings) }.disabled(model.guidedSetupActive || model.interfaceLocked)
+        Button("Open Activity in Advanced") { open(.history) }.disabled(model.guidedSetupActive || model.interfaceLocked)
         Text(mode == .simple ? "Delivery can’t be confirmed" : "Delivery unverified")
         Divider()
-        if !model.guidedSetupActive { MenuMonitoringControls() }
+        if !model.guidedSetupActive && !model.interfaceLocked { MenuMonitoringControls() }
         if let message = model.operationMessage {
             Text(mode == .simple ? (model.operationNeedsAttention ? "The last action needs attention." : "Check current status for the last request.") : message)
         }
@@ -1460,7 +1533,9 @@ struct MainView: View {
 
     var body: some View {
         Group {
-          if model.uninstallComplete {
+          if let finalizing = model.finalizing {
+            FinalizingView(state: finalizing)
+          } else if model.uninstallComplete {
             RemovalCompleteView()
           } else if model.installationAssessment == .recovery(.uninstall) {
             RemovalRecoveryView()
@@ -1569,7 +1644,7 @@ struct MainView: View {
             }
         }
         .onAppear {
-            if !explanationSeen && !model.guidedSetupActive { showExplanation = true }
+            if !explanationSeen && !model.guidedSetupActive && !model.interfaceLocked { showExplanation = true }
             if model.fixtureMode,
                let name = ProcessInfo.processInfo.environment["SNAP_NOTIFY_FIXTURE_SECTION"],
                let section = AppSection(rawValue: name) {
@@ -1590,7 +1665,10 @@ struct MainView: View {
             model.modeRequest = nil
         }
         .onChange(of: model.guidedSetupActive) {
-            if !model.guidedSetupActive && !explanationSeen { showExplanation = true }
+            if !model.guidedSetupActive && !explanationSeen && !model.interfaceLocked { showExplanation = true }
+        }
+        .onChange(of: model.interfaceLocked) {
+            if !model.interfaceLocked && !model.guidedSetupActive && !explanationSeen { showExplanation = true }
         }
         .onChange(of: activeNotices) {
             dismissedNotices.reconcile(activeNotices)
